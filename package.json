@@ -8,9 +8,9 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "build:electron": "vite build --mode electron",
-    "dist:win": "vite build --mode electron && electron-builder --win nsis portable",
-    "dist:win:nsis": "vite build --mode electron && electron-builder --win nsis",
-    "dist:win:portable": "vite build --mode electron && electron-builder --win portable",
+    "dist:win": "vite build --mode electron && electron-builder --win nsis portable --publish never",
+    "dist:win:nsis": "vite build --mode electron && electron-builder --win nsis --publish never",
+    "dist:win:portable": "vite build --mode electron && electron-builder --win portable --publish never",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit"
