@@ -14,11 +14,11 @@ if errorlevel 1 (
 )
 
 echo [1/3] Installing dependencies...
-call npm install
+call npm install --legacy-peer-deps --no-audit --no-fund
 if errorlevel 1 goto :fail
 
 echo [2/3] Installing Electron packager...
-call npm install --no-save electron electron-builder
+call npm install --no-save --legacy-peer-deps --no-audit --no-fund electron electron-builder
 if errorlevel 1 goto :fail
 
 echo [3/3] Building Windows installer (.exe) and portable (.exe)...

@@ -18,10 +18,10 @@ jobs:
           node-version: 22
 
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Electron & electron-builder
-        run: npm install --no-save electron electron-builder
+        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund electron electron-builder
 
       - name: Build Windows Setup (.exe) and Portable (.exe)
         run: npm run dist:win
