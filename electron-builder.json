@@ -1,0 +1,59 @@
+{
+  "appId": "com.foliopdf.reader",
+  "productName": "Folio PDF Reader",
+  "copyright": "Copyright © 2026 Folio PDF Reader",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "public/pwa-512x512.png"
+  ],
+  "fileAssociations": [
+    {
+      "ext": "pdf",
+      "name": "PDF Document",
+      "description": "Open and annotate with Folio PDF Reader",
+      "role": "Editor",
+      "mimeType": "application/pdf"
+    }
+  ],
+  "win": {
+    "icon": "public/pwa-512x512.png",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowElevation": true,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Folio PDF Reader",
+    "deleteAppDataOnUninstall": false,
+    "artifactName": "Folio-PDF-Reader-Setup-${version}.exe"
+  },
+  "portable": {
+    "artifactName": "Folio-PDF-Reader-Portable-${version}.exe"
+  },
+  "mac": {
+    "icon": "public/pwa-512x512.png",
+    "category": "public.app-category.productivity",
+    "target": ["dmg", "zip"]
+  },
+  "linux": {
+    "icon": "public/pwa-512x512.png",
+    "category": "Office",
+    "target": ["AppImage", "deb"]
+  }
+}

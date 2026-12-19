@@ -1,0 +1,227 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --app-bg: #0e1015;
+  --app-surface: #161920;
+  --app-text: #f3f4f6;
+  --app-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --app-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--app-bg);
+  color: var(--app-text);
+  font-family: var(--app-font-sans);
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.font-mono {
+  font-family: var(--app-font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* PDF.js v5 crisp selectable text layer */
+.folio-text-layer {
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  -moz-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  user-select: none;
+  -webkit-user-select: none;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.folio-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  user-select: text;
+}
+
+.folio-text-layer > :not(.markedContent),
+.folio-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0px;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.folio-text-layer .markedContent {
+  display: contents;
+}
+
+.folio-text-layer br {
+  font-size: 0px;
+  line-height: 0;
+  pointer-events: none;
+}
+
+.folio-text-layer ::-moz-selection {
+  background: rgba(56, 139, 253, 0.36);
+  color: transparent;
+}
+
+.folio-text-layer ::selection {
+  background: rgba(56, 139, 253, 0.36);
+  color: transparent;
+}
+
+.folio-text-layer br::-moz-selection,
+.folio-text-layer br::selection {
+  background: transparent;
+}
+
+.folio-text-layer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+}
+
+.folio-text-layer.selecting .endOfContent {
+  top: 0;
+}
+
+/* Native text selection for added text & edited original PDF text */
+.folio-selectable-text {
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  user-select: text;
+}
+
+.folio-selectable-text::selection,
+.folio-selectable-text *::selection {
+  background: rgba(56, 139, 253, 0.36);
+  color: inherit;
+}
+
+.folio-selectable-text::-moz-selection,
+.folio-selectable-text *::-moz-selection {
+  background: rgba(56, 139, 253, 0.36);
+  color: inherit;
+}
+
+/* Liquid Glass tactile translucent materials — tuned for crisp 60fps GPU compositing */
+.liquid-glass-surface {
+  background: linear-gradient(
+    158deg,
+    var(--glass-surface-top, rgba(34, 34, 38, 0.78)) 0%,
+    var(--glass-surface-bottom, rgba(18, 18, 21, 0.72)) 100%
+  );
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.14));
+  color: var(--glass-text, #f4f4f5);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular, rgba(255, 255, 255, 0.22)),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04),
+    0 18px 42px var(--glass-shadow, rgba(0, 0, 0, 0.48));
+}
+
+/* Strip expensive GPU backdrop compositing completely when overlay chrome is hidden */
+.liquid-glass-off {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.liquid-glass-menu {
+  background: var(--glass-menu-bg, rgba(22, 22, 26, 0.94));
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.18));
+  color: var(--glass-text, #f4f4f5);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular, rgba(255, 255, 255, 0.24)),
+    0 20px 46px var(--glass-shadow, rgba(0, 0, 0, 0.56));
+}
+
+.liquid-glass-pill {
+  background: linear-gradient(
+    145deg,
+    var(--glass-pill-top, rgba(42, 42, 46, 0.8)) 0%,
+    var(--glass-pill-bottom, rgba(22, 22, 25, 0.72)) 100%
+  );
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.16));
+  color: var(--glass-text, #f4f4f5);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular, rgba(255, 255, 255, 0.24)),
+    0 10px 26px var(--glass-shadow, rgba(0, 0, 0, 0.42));
+}
+
+.liquid-glass-note {
+  backdrop-filter: blur(10px) saturate(135%);
+  -webkit-backdrop-filter: blur(10px) saturate(135%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 12px 28px rgba(0, 0, 0, 0.22);
+}
+
+/* Isolate PDF page compositing so scroll & zoom stay silky smooth */
+.folio-pdf-page {
+  contain: layout style;
+}
+
+.folio-pdf-canvas {
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
