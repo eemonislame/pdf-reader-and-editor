@@ -81,7 +81,7 @@ interface PdfPageViewProps {
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
 
-const MAX_CANVAS_PIXELS = 4_200_000;
+const MAX_CANVAS_PIXELS = 16_777_216;
 
 export const PdfPageView: React.FC<PdfPageViewProps> = memo(({
   pdfDoc,
@@ -208,7 +208,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = memo(({
     if (Math.abs(zoom - renderZoom) < 0.005) return;
     const timer = window.setTimeout(() => {
       setRenderZoom(zoom);
-    }, 200);
+    }, 110);
     return () => window.clearTimeout(timer);
   }, [zoom, renderZoom]);
 
@@ -317,22 +317,24 @@ export const PdfPageView: React.FC<PdfPageViewProps> = memo(({
       if (cancelled) return;
 
       const cssViewport = page.getViewport({ scale: renderZoom });
-      const cssW = Math.max(1, Math.floor(cssViewport.width));
-      const cssH = Math.max(1, Math.floor(cssViewport.height));
-      const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = Math.max(1, Math.round(cssViewport.width));
+      const cssH = Math.max(1, Math.round(cssViewport.height));
+      const rawDpr = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2.5);
       const areaScale = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, cssW * cssH * rawDpr * rawDpr));
       const effectiveDpr = Math.min(rawDpr, areaScale < 1 ? rawDpr * areaScale : rawDpr);
       const renderViewport = page.getViewport({ scale: renderZoom * effectiveDpr });
 
       const canvas = canvasRef.current;
       if (!canvas || cancelled) return;
-      canvas.width = Math.max(1, Math.floor(renderViewport.width));
-      canvas.height = Math.max(1, Math.floor(renderViewport.height));
+      canvas.width = Math.max(1, Math.round(renderViewport.width));
+      canvas.height = Math.max(1, Math.round(renderViewport.height));
 
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) return;
 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       renderTask = page.render({

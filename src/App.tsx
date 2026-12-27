@@ -8,7 +8,7 @@ import React, {
 } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, FileText, FileUp, Minimize } from 'lucide-react';
 import {
   addHighlight,
   addStrokeAnnotation,
@@ -49,17 +49,21 @@ import {
   updateTextAnnotation,
   upsertOriginalTextEdit,
 } from './pdf/pdfEngine';
-import { generateSamplePdfBytes } from './pdf/samplePdf';
 import {
   exportAnnotatedPdf,
   FOLIO_ATTACHMENT_NAME,
   parseAttachedAnnotations,
 } from './pdf/pdfExport';
-import { loadReaderState, saveReaderMeta, saveReaderPdfBytes } from './pdf/pdfStorage';
+import {
+  deleteTabPdfBytes,
+  loadWorkspaceState,
+  saveTabPdfBytes,
+  saveTabsMeta,
+} from './pdf/pdfStorage';
 import { PdfPageView } from './components/PdfPageView';
 import {
-  DesktopInstallModal,
   PdfOutlineItem,
+  PdfTabSummary,
   ReaderOverlayChrome,
   SidebarSection,
 } from './components/ReaderOverlayChrome';
@@ -74,24 +78,37 @@ interface ZoomAnchor {
   clientY: number;
 }
 
-export default function App() {
-  const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
-  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
-  const [fileName, setFileName] = useState<string>('Folio_Reader_Guide.pdf');
-  const [numPages, setNumPages] = useState<number>(0);
-  const [currentPage, setCurrentPage] = useState<number>(1);
-  const [zoom, setZoom] = useState<number>(1.15);
-  const [showZoomHud, setShowZoomHud] = useState<boolean>(false);
-  const [theme, setTheme] = useState<ReadingTheme>('dark-ink');
-  const [annotationHistory, setAnnotationHistory] = useState<AnnotationHistory>(() =>
-    createAnnotationHistory(EMPTY_ANNOTATIONS)
-  );
-  const annotations = annotationHistory.present;
-  const canUndo = annotationHistory.past.length > 0;
+interface PdfTabItem {
+  id: string;
+  fileName: string;
+  pdfBytes: Uint8Array;
+  currentPage: number;
+  zoom: number;
+  annotationHistory: AnnotationHistory;
+  fileHandle: FileSystemFileHandle | null;
+  desktopFilePath: string | null;
+  scrollTop: number;
+}
 
-  // Tap-to-reveal overlay state: invisible by default
-  const [chromeVisible, setChromeVisible] = useState<boolean>(false);
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+function makeTabId(): string {
+  return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export default function App() {
+  const [tabs, setTabs] = useState<PdfTabItem[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [numPages, setNumPages] = useState<number>(0);
+  const [showZoomHud, setShowZoomHud] = useState<boolean>(false);
+  const [uiTheme, setUiTheme] = useState<ReadingTheme>('dark-ink');
+  const [pdfTheme, setPdfTheme] = useState<ReadingTheme>('dark-ink');
+
+  // Sidebars are visible on launch; top tab bar stays visible except in fullscreen presentation mode
+  const [chromeVisible, setChromeVisible] = useState<boolean>(true);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const isDesktopWindow = Boolean(window.folioDesktop?.isElectron);
+  const [isWindowMaximized, setIsWindowMaximized] = useState<boolean>(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
   const [sidebarTab, setSidebarTab] = useState<SidebarSection>('pages');
   const [activeTool, setActiveTool] = useState<ReaderTool>('read');
   const [highlightColor, setHighlightColor] = useState<string>('#eab308');
@@ -113,15 +130,12 @@ export default function App() {
   const [pagesText, setPagesText] = useState<Array<{ pageNumber: number; text: string }>>([]);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [showDesktopModal, setShowDesktopModal] = useState<boolean>(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [hydrated, setHydrated] = useState<boolean>(false);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const fileHandleRef = useRef<FileSystemFileHandle | null>(null);
-  const desktopFilePathRef = useRef<string | null>(null);
   const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const zoomRef = useRef<number>(1.15);
   const pinchTargetRef = useRef<{ zoom: number; clientX?: number; clientY?: number }>({
@@ -130,59 +144,207 @@ export default function App() {
   const pinchRafRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const pendingAnchorRef = useRef<ZoomAnchor | null>(null);
+  const pendingScrollTopRef = useRef<number | null>(null);
   const zoomHudTimerRef = useRef<number | null>(null);
   const touchPinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const activeTabIdRef = useRef<string | null>(null);
+  const tabsRef = useRef<PdfTabItem[]>([]);
+
+  activeTabIdRef.current = activeTabId;
+  tabsRef.current = tabs;
+
+  const activeTab = useMemo(
+    () => (activeTabId ? tabs.find((t) => t.id === activeTabId) ?? null : null),
+    [tabs, activeTabId]
+  );
+
+  const fileName = activeTab?.fileName ?? '';
+  const pdfBytes = activeTab?.pdfBytes ?? null;
+  const currentPage = activeTab?.currentPage ?? 1;
+  const zoom = activeTab?.zoom ?? 1.15;
+  const annotationHistory = activeTab?.annotationHistory ?? createAnnotationHistory(EMPTY_ANNOTATIONS);
+  const annotations = annotationHistory.present;
+  const canUndo = annotationHistory.past.length > 0;
 
   zoomRef.current = zoom;
 
-  // Load saved PDF from IndexedDB or generate sample PDF on startup
+  const updateActiveTab = useCallback((updater: (tab: PdfTabItem) => PdfTabItem) => {
+    const id = activeTabIdRef.current;
+    if (!id) return;
+    setTabs((prev) => prev.map((t) => (t.id === id ? updater(t) : t)));
+  }, []);
+
+  const openPdfInNewTab = useCallback(
+    (payload: {
+      fileName: string;
+      bytes: Uint8Array;
+      fileHandle?: FileSystemFileHandle | null;
+      desktopFilePath?: string | null;
+    }) => {
+      const existing =
+        payload.desktopFilePath &&
+        tabsRef.current.find((t) => t.desktopFilePath === payload.desktopFilePath);
+
+      if (existing) {
+        if (viewportRef.current && activeTabIdRef.current) {
+          const outgoingId = activeTabIdRef.current;
+          const outScroll = viewportRef.current.scrollTop;
+          setTabs((prev) =>
+            prev.map((t) => (t.id === outgoingId ? { ...t, scrollTop: outScroll } : t))
+          );
+        }
+        pendingScrollTopRef.current = existing.scrollTop;
+        setActiveTabId(existing.id);
+        setActiveTool('read');
+        return;
+      }
+
+      const outgoingId = activeTabIdRef.current;
+      const outScroll = viewportRef.current?.scrollTop ?? 0;
+
+      const newTab: PdfTabItem = {
+        id: makeTabId(),
+        fileName: payload.fileName,
+        pdfBytes: payload.bytes,
+        currentPage: 1,
+        zoom: 1.15,
+        annotationHistory: resetAnnotationHistory(EMPTY_ANNOTATIONS),
+        fileHandle: payload.fileHandle ?? null,
+        desktopFilePath: payload.desktopFilePath ?? null,
+        scrollTop: 0,
+      };
+
+      setTabs((prev) => {
+        const savedPrev = outgoingId
+          ? prev.map((t) => (t.id === outgoingId ? { ...t, scrollTop: outScroll } : t))
+          : prev;
+        return [...savedPrev, newTab];
+      });
+      setActiveTabId(newTab.id);
+      setActiveTool('read');
+      setSearchQuery('');
+      setSearchOpen(false);
+      pendingScrollTopRef.current = 0;
+      zoomRef.current = 1.15;
+      pinchTargetRef.current.zoom = 1.15;
+      void saveTabPdfBytes(newTab.id, newTab.pdfBytes);
+    },
+    []
+  );
+
+  const handleSelectTab = useCallback((nextId: string) => {
+    if (nextId === activeTabIdRef.current) return;
+    const outgoingId = activeTabIdRef.current;
+    const outScroll = viewportRef.current?.scrollTop ?? 0;
+    const nextTab = tabsRef.current.find((t) => t.id === nextId);
+    if (!nextTab) return;
+
+    if (outgoingId) {
+      setTabs((prev) =>
+        prev.map((t) => (t.id === outgoingId ? { ...t, scrollTop: outScroll } : t))
+      );
+    }
+    pendingScrollTopRef.current = nextTab.scrollTop;
+    zoomRef.current = nextTab.zoom;
+    pinchTargetRef.current.zoom = nextTab.zoom;
+    setActiveTabId(nextId);
+    setActiveTool('read');
+    setSearchQuery('');
+    setSearchOpen(false);
+  }, []);
+
+  const handleCloseTab = useCallback((tabId: string) => {
+    void deleteTabPdfBytes(tabId);
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === tabId);
+      if (idx === -1) return prev;
+      const nextList = prev.filter((t) => t.id !== tabId);
+
+      if (activeTabIdRef.current === tabId) {
+        const fallback = nextList[idx] ?? nextList[idx - 1] ?? null;
+        setActiveTabId(fallback?.id ?? null);
+        if (fallback) {
+          pendingScrollTopRef.current = fallback.scrollTop;
+          zoomRef.current = fallback.zoom;
+          pinchTargetRef.current.zoom = fallback.zoom;
+        } else {
+          setPdfDoc(null);
+          setNumPages(0);
+          setOutline([]);
+          setPagesText([]);
+          setSearchOpen(false);
+          setSearchQuery('');
+          setSidebarOpen(false);
+        }
+      }
+      return nextList;
+    });
+  }, []);
+
+  // Load saved user-opened tabs on startup (never loads any default built-in PDF)
   useEffect(() => {
     let cancelled = false;
     const init = async () => {
-      // If launched via Windows Explorer double-click / "Open with Folio PDF Reader"
+      const saved = await loadWorkspaceState();
+      if (cancelled) return;
+      setUiTheme(saved.uiTheme || 'dark-ink');
+      setPdfTheme(saved.pdfTheme || 'dark-ink');
+
+      const restoredTabs: PdfTabItem[] = saved.tabs.map((t) => ({
+        id: t.id,
+        fileName: t.fileName,
+        pdfBytes: t.pdfBytes,
+        currentPage: t.currentPage || 1,
+        zoom: clampZoom(t.zoom || 1.15),
+        annotationHistory: resetAnnotationHistory({
+          notes: t.annotations?.notes ?? [],
+          highlights: t.annotations?.highlights ?? [],
+          textEdits: t.annotations?.textEdits ?? [],
+          originalTextEdits: t.annotations?.originalTextEdits ?? [],
+          shapes: t.annotations?.shapes ?? [],
+          strokes: t.annotations?.strokes ?? [],
+        }),
+        fileHandle: null,
+        desktopFilePath: null,
+        scrollTop: 0,
+      }));
+
+      // Check if Windows launched Folio by double-clicking a .pdf file
       if (window.folioDesktop?.isElectron) {
         try {
           const external = await window.folioDesktop.getInitialFile();
           if (!cancelled && external?.bytes) {
-            desktopFilePathRef.current = external.filePath;
-            fileHandleRef.current = null;
-            setFileName(external.fileName);
-            setCurrentPage(1);
-            setAnnotationHistory(resetAnnotationHistory(EMPTY_ANNOTATIONS));
-            setPdfBytes(new Uint8Array(external.bytes));
+            const extTab: PdfTabItem = {
+              id: makeTabId(),
+              fileName: external.fileName,
+              pdfBytes: new Uint8Array(external.bytes),
+              currentPage: 1,
+              zoom: 1.15,
+              annotationHistory: resetAnnotationHistory(EMPTY_ANNOTATIONS),
+              fileHandle: null,
+              desktopFilePath: external.filePath,
+              scrollTop: 0,
+            };
+            const merged = [...restoredTabs, extTab];
+            setTabs(merged);
+            setActiveTabId(extTab.id);
+            void saveTabPdfBytes(extTab.id, extTab.pdfBytes);
             setHydrated(true);
             return;
           }
         } catch {
-          // Fall back to saved session
+          // Ignore unreadable initial arg
         }
       }
-      const saved = await loadReaderState();
-      if (cancelled) return;
-      if (saved) {
-        setFileName(saved.fileName || 'Document.pdf');
-        setCurrentPage(saved.currentPage || 1);
-        const restoredZoom = clampZoom(saved.zoom || 1.15);
-        setZoom(restoredZoom);
-        zoomRef.current = restoredZoom;
-        pinchTargetRef.current.zoom = restoredZoom;
-        setTheme(saved.theme || 'dark-ink');
-        setAnnotationHistory(
-          resetAnnotationHistory({
-            notes: saved.annotations?.notes ?? [],
-            highlights: saved.annotations?.highlights ?? [],
-            textEdits: saved.annotations?.textEdits ?? [],
-            originalTextEdits: saved.annotations?.originalTextEdits ?? [],
-            shapes: saved.annotations?.shapes ?? [],
-            strokes: saved.annotations?.strokes ?? [],
-          })
-        );
-        setPdfBytes(saved.pdfBytes);
-      } else {
-        const sample = await generateSamplePdfBytes();
-        if (cancelled) return;
-        setFileName('Folio_Reader_Guide.pdf');
-        setPdfBytes(sample);
+
+      if (restoredTabs.length > 0) {
+        const active =
+          (saved.activeTabId && restoredTabs.find((t) => t.id === saved.activeTabId)) ||
+          restoredTabs[0];
+        setTabs(restoredTabs);
+        setActiveTabId(active.id);
+        zoomRef.current = active.zoom;
+        pinchTargetRef.current.zoom = active.zoom;
       }
       setHydrated(true);
     };
@@ -192,15 +354,103 @@ export default function App() {
     };
   }, []);
 
-  // Load PDFDocumentProxy whenever pdfBytes changes
+  // Sync Electron frameless window maximize/fullscreen state and browser Fullscreen API state
   useEffect(() => {
-    if (!pdfBytes) return;
+    const cleanups: Array<() => void> = [];
+
+    if (window.folioDesktop?.isElectron) {
+      if (typeof window.folioDesktop.isWindowMaximized === 'function') {
+        void window.folioDesktop.isWindowMaximized().then((m) => setIsWindowMaximized(Boolean(m)));
+      }
+      if (typeof window.folioDesktop.onMaximizedChange === 'function') {
+        cleanups.push(window.folioDesktop.onMaximizedChange((m) => setIsWindowMaximized(Boolean(m))));
+      }
+      if (typeof window.folioDesktop.isFullscreen === 'function') {
+        void window.folioDesktop.isFullscreen().then((f) => setIsFullscreen(Boolean(f)));
+      }
+      if (typeof window.folioDesktop.onFullscreenChange === 'function') {
+        cleanups.push(window.folioDesktop.onFullscreenChange((f) => setIsFullscreen(Boolean(f))));
+      }
+    }
+
+    const onBrowserFullscreenChange = () => {
+      if (!window.folioDesktop?.isElectron) {
+        setIsFullscreen(Boolean(document.fullscreenElement));
+      }
+    };
+    document.addEventListener('fullscreenchange', onBrowserFullscreenChange);
+    cleanups.push(() => document.removeEventListener('fullscreenchange', onBrowserFullscreenChange));
+
+    return () => {
+      for (const fn of cleanups) fn();
+    };
+  }, []);
+
+  const setPresentationFullscreen = useCallback(async (enable: boolean) => {
+    setSearchOpen(false);
+    if (window.folioDesktop?.isElectron && typeof window.folioDesktop.setFullscreen === 'function') {
+      try {
+        const result = await window.folioDesktop.setFullscreen(enable);
+        setIsFullscreen(Boolean(result));
+      } catch {
+        setIsFullscreen(enable);
+      }
+      return;
+    }
+
+    try {
+      if (enable) {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+        }
+        setIsFullscreen(true);
+      } else {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+        setIsFullscreen(false);
+      }
+    } catch {
+      // Fallback presentation mode even if browser iframe blocks Fullscreen API
+      setIsFullscreen(enable);
+    }
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    void setPresentationFullscreen(!isFullscreen);
+  }, [isFullscreen, setPresentationFullscreen]);
+
+  const handleWindowMinimize = useCallback(() => {
+    void window.folioDesktop?.minimizeWindow?.();
+  }, []);
+
+  const handleWindowToggleMaximize = useCallback(() => {
+    if (!window.folioDesktop?.toggleMaximizeWindow) return;
+    void window.folioDesktop.toggleMaximizeWindow().then((m) => setIsWindowMaximized(Boolean(m)));
+  }, []);
+
+  const handleWindowClose = useCallback(() => {
+    void window.folioDesktop?.closeWindow?.();
+  }, []);
+
+  // Load PDFDocumentProxy whenever active tab or its bytes change
+  const activeTabBytes = activeTab?.pdfBytes ?? null;
+  const activeTabKey = activeTab?.id ?? null;
+
+  useEffect(() => {
+    if (!activeTabBytes || !activeTabKey) {
+      setPdfDoc(null);
+      setNumPages(0);
+      setOutline([]);
+      setPagesText([]);
+      return;
+    }
     let cancelled = false;
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     let activeProxy: pdfjsLib.PDFDocumentProxy | null = null;
 
     const loadPdf = async () => {
-      const copy = new Uint8Array(pdfBytes);
+      const copy = new Uint8Array(activeTabBytes);
       loadingTask = pdfjsLib.getDocument({ data: copy });
       const proxy = await loadingTask.promise;
       if (cancelled) {
@@ -209,7 +459,7 @@ export default function App() {
       }
       activeProxy = proxy;
 
-      // Restore attached Folio annotations if embedded inside the PDF before rendering pages
+      // Restore attached Folio annotations if embedded inside the PDF
       try {
         const attachments = await proxy.getAttachments();
         const folioAttachment =
@@ -225,7 +475,13 @@ export default function App() {
         if (!cancelled && rawContent) {
           const restored = parseAttachedAnnotations(rawContent);
           if (restored) {
-            setAnnotationHistory(resetAnnotationHistory(restored));
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.id === activeTabKey
+                  ? { ...t, annotationHistory: resetAnnotationHistory(restored) }
+                  : t
+              )
+            );
           }
         }
       } catch {
@@ -233,9 +489,25 @@ export default function App() {
       }
 
       if (cancelled) return;
+      pageElementsRef.current.clear();
       setPdfDoc(proxy);
       setNumPages(proxy.numPages);
-      setCurrentPage((p) => clampPageNumber(p, proxy.numPages));
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTabKey
+            ? { ...t, currentPage: clampPageNumber(t.currentPage, proxy.numPages) }
+            : t
+        )
+      );
+
+      // Restore scroll offset when switching tabs
+      if (pendingScrollTopRef.current !== null && viewportRef.current) {
+        const nextTop = pendingScrollTopRef.current;
+        pendingScrollTopRef.current = null;
+        window.requestAnimationFrame(() => {
+          if (viewportRef.current) viewportRef.current.scrollTop = nextTop;
+        });
+      }
 
       // Extract outline
       try {
@@ -289,28 +561,27 @@ export default function App() {
         void activeProxy.cleanup();
       }
     };
-  }, [pdfBytes]);
+  }, [activeTabKey, activeTabBytes]);
 
-  // Persist heavy PDF binary bytes ONLY when opening or saving a new PDF file
-  useEffect(() => {
-    if (!hydrated || !pdfBytes) return;
-    void saveReaderPdfBytes(pdfBytes);
-  }, [hydrated, pdfBytes]);
-
-  // Persist tiny reader metadata separately so zooming/scrolling never serializes the PDF blob
+  // Persist tiny tab metadata separately so zooming/scrolling never rewrites multi-MB PDF bytes
   useEffect(() => {
     if (!hydrated) return;
     const timer = window.setTimeout(() => {
-      void saveReaderMeta({
-        fileName,
-        currentPage,
-        zoom,
-        theme,
-        annotations,
+      void saveTabsMeta({
+        activeTabId,
+        uiTheme,
+        pdfTheme,
+        tabs: tabs.map((t) => ({
+          id: t.id,
+          fileName: t.fileName,
+          currentPage: t.currentPage,
+          zoom: t.zoom,
+          annotations: t.annotationHistory.present,
+        })),
       });
     }, 650);
     return () => window.clearTimeout(timer);
-  }, [hydrated, fileName, currentPage, zoom, theme, annotations]);
+  }, [hydrated, activeTabId, uiTheme, pdfTheme, tabs]);
 
   useEffect(() => {
     return () => {
@@ -330,14 +601,15 @@ export default function App() {
 
   const jumpToPage = useCallback(
     (target: number) => {
+      if (!activeTabIdRef.current || numPages <= 0) return;
       const clamped = clampPageNumber(target, numPages);
-      setCurrentPage(clamped);
+      updateActiveTab((t) => ({ ...t, currentPage: clamped }));
       const el = pageElementsRef.current.get(clamped);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     },
-    [numPages]
+    [numPages, updateActiveTab]
   );
 
   // Throttle scroll tracking with requestAnimationFrame so scrolling never stalls on layout reads
@@ -346,9 +618,13 @@ export default function App() {
     scrollRafRef.current = window.requestAnimationFrame(() => {
       scrollRafRef.current = null;
       const vp = viewportRef.current;
-      if (!vp) return;
+      const tabId = activeTabIdRef.current;
+      if (!vp || !tabId) return;
+      const active = tabsRef.current.find((t) => t.id === tabId);
+      if (!active) return;
+
       const midY = vp.getBoundingClientRect().top + vp.clientHeight * 0.38;
-      let closestPage = currentPage;
+      let closestPage = active.currentPage;
       let bestDist = Infinity;
 
       for (const [pgNum, el] of pageElementsRef.current.entries()) {
@@ -360,11 +636,13 @@ export default function App() {
         }
       }
 
-      if (closestPage !== currentPage) {
-        setCurrentPage(closestPage);
+      if (closestPage !== active.currentPage) {
+        setTabs((prev) =>
+          prev.map((t) => (t.id === tabId ? { ...t, currentPage: closestPage } : t))
+        );
       }
     });
-  }, [currentPage]);
+  }, []);
 
   const handleOpenPdfFile = useCallback(
     async (file: File, handle: FileSystemFileHandle | null = null) => {
@@ -372,19 +650,14 @@ export default function App() {
         return;
       }
       const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      fileHandleRef.current = handle;
-      desktopFilePathRef.current = null;
-      setFileName(file.name);
-      setCurrentPage(1);
-      setAnnotationHistory(resetAnnotationHistory(EMPTY_ANNOTATIONS));
-      setPdfBytes(bytes);
-      setActiveTool('read');
-      if (viewportRef.current) {
-        viewportRef.current.scrollTop = 0;
-      }
+      openPdfInNewTab({
+        fileName: file.name,
+        bytes: new Uint8Array(buf),
+        fileHandle: handle,
+        desktopFilePath: null,
+      });
     },
-    []
+    [openPdfInNewTab]
   );
 
   // Listen for PDFs opened from Windows Explorer while Folio is already running
@@ -392,33 +665,23 @@ export default function App() {
     if (!window.folioDesktop?.isElectron) return;
     return window.folioDesktop.onOpenExternalFile((payload) => {
       if (!payload?.bytes) return;
-      fileHandleRef.current = null;
-      desktopFilePathRef.current = payload.filePath;
-      setFileName(payload.fileName);
-      setCurrentPage(1);
-      setAnnotationHistory(resetAnnotationHistory(EMPTY_ANNOTATIONS));
-      setPdfBytes(new Uint8Array(payload.bytes));
-      setActiveTool('read');
-      if (viewportRef.current) {
-        viewportRef.current.scrollTop = 0;
-      }
+      openPdfInNewTab({
+        fileName: payload.fileName,
+        bytes: new Uint8Array(payload.bytes),
+        desktopFilePath: payload.filePath,
+      });
     });
-  }, []);
+  }, [openPdfInNewTab]);
 
   const triggerOpenFilePicker = useCallback(async () => {
     if (window.folioDesktop?.isElectron) {
       const selected = await window.folioDesktop.openPdfDialog();
       if (selected?.bytes) {
-        fileHandleRef.current = null;
-        desktopFilePathRef.current = selected.filePath;
-        setFileName(selected.fileName);
-        setCurrentPage(1);
-        setAnnotationHistory(resetAnnotationHistory(EMPTY_ANNOTATIONS));
-        setPdfBytes(new Uint8Array(selected.bytes));
-        setActiveTool('read');
-        if (viewportRef.current) {
-          viewportRef.current.scrollTop = 0;
-        }
+        openPdfInNewTab({
+          fileName: selected.fileName,
+          bytes: new Uint8Array(selected.bytes),
+          desktopFilePath: selected.filePath,
+        });
       }
       return;
     }
@@ -428,8 +691,8 @@ export default function App() {
     };
     if (typeof win.showOpenFilePicker === 'function') {
       try {
-        const [handle] = await win.showOpenFilePicker({
-          multiple: false,
+        const handles = await win.showOpenFilePicker({
+          multiple: true,
           types: [
             {
               description: 'PDF Documents',
@@ -437,17 +700,17 @@ export default function App() {
             },
           ],
         });
-        if (handle) {
+        for (const handle of handles) {
           const file = await handle.getFile();
           await handleOpenPdfFile(file, handle);
-          return;
         }
+        return;
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
       }
     }
     fileInputRef.current?.click();
-  }, [handleOpenPdfFile]);
+  }, [handleOpenPdfFile, openPdfInNewTab]);
 
   const showSavedToast = useCallback((msg: string) => {
     setSaveNotice(msg);
@@ -457,34 +720,47 @@ export default function App() {
   }, []);
 
   const handleExportPdf = useCallback(async () => {
-    if (!pdfBytes) return;
-    const exported = await exportAnnotatedPdf(pdfBytes, annotations);
+    const tabId = activeTabIdRef.current;
+    const current = tabId ? tabsRef.current.find((t) => t.id === tabId) : null;
+    if (!current) return;
+
+    const exported = await exportAnnotatedPdf(current.pdfBytes, current.annotationHistory.present);
     const updatedBytes = new Uint8Array(exported);
-    setPdfBytes(updatedBytes);
+    setTabs((prev) => prev.map((t) => (t.id === current.id ? { ...t, pdfBytes: updatedBytes } : t)));
+    void saveTabPdfBytes(current.id, updatedBytes);
 
     // Native Windows desktop direct in-place save (zero download prompt)
     if (window.folioDesktop?.isElectron) {
       const result = await window.folioDesktop.savePdfFile({
-        filePath: desktopFilePathRef.current,
-        fileName,
+        filePath: current.desktopFilePath,
+        fileName: current.fileName,
         bytes: updatedBytes,
       });
       if (result.saved) {
-        if (result.filePath) desktopFilePathRef.current = result.filePath;
-        if (result.fileName) setFileName(result.fileName);
-        showSavedToast(`Saved changes into ${result.fileName || fileName}`);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === current.id
+              ? {
+                  ...t,
+                  desktopFilePath: result.filePath ?? t.desktopFilePath,
+                  fileName: result.fileName ?? t.fileName,
+                }
+              : t
+          )
+        );
+        showSavedToast(`Saved changes into ${result.fileName || current.fileName}`);
       }
       return;
     }
 
     // Rewrite the original .pdf file in place if we hold a FileSystemFileHandle
-    const handle = fileHandleRef.current;
+    const handle = current.fileHandle;
     if (handle && typeof handle.createWritable === 'function') {
       try {
         const writable = await handle.createWritable();
         await writable.write(updatedBytes);
         await writable.close();
-        showSavedToast(`Saved changes into ${fileName}`);
+        showSavedToast(`Saved changes into ${current.fileName}`);
         return;
       } catch {
         // Fall through to standard download with exact original filename
@@ -495,13 +771,15 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = fileName.toLowerCase().endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+    a.download = current.fileName.toLowerCase().endsWith('.pdf')
+      ? current.fileName
+      : `${current.fileName}.pdf`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     showSavedToast(`Saved ${a.download}`);
-  }, [pdfBytes, annotations, fileName, showSavedToast]);
+  }, [showSavedToast]);
 
   const revealZoomHudBriefly = useCallback(() => {
     setShowZoomHud(true);
@@ -578,6 +856,7 @@ export default function App() {
 
   const applyZoomImmediate = useCallback(
     (targetZoom: number, focalClientX?: number, focalClientY?: number) => {
+      if (!activeTabIdRef.current) return;
       if (pinchRafRef.current !== null) {
         window.cancelAnimationFrame(pinchRafRef.current);
         pinchRafRef.current = null;
@@ -588,13 +867,14 @@ export default function App() {
       if (clamped === zoomRef.current) return;
       captureZoomAnchor(focalClientX, focalClientY);
       zoomRef.current = clamped;
-      setZoom(clamped);
+      updateActiveTab((t) => ({ ...t, zoom: clamped }));
     },
-    [captureZoomAnchor, revealZoomHudBriefly]
+    [captureZoomAnchor, revealZoomHudBriefly, updateActiveTab]
   );
 
   const applyPinchZoom = useCallback(
     (nextZoom: number, focalClientX?: number, focalClientY?: number) => {
+      if (!activeTabIdRef.current) return;
       const clamped = clampZoom(nextZoom);
       pinchTargetRef.current = { zoom: clamped, clientX: focalClientX, clientY: focalClientY };
       revealZoomHudBriefly();
@@ -606,10 +886,10 @@ export default function App() {
         if (target.zoom === zoomRef.current) return;
         captureZoomAnchor(target.clientX, target.clientY);
         zoomRef.current = target.zoom;
-        setZoom(target.zoom);
+        updateActiveTab((t) => ({ ...t, zoom: target.zoom }));
       });
     },
-    [captureZoomAnchor, revealZoomHudBriefly]
+    [captureZoomAnchor, revealZoomHudBriefly, updateActiveTab]
   );
 
   const handleFitWidth = useCallback(async () => {
@@ -621,21 +901,30 @@ export default function App() {
   }, [pdfDoc, currentPage, applyZoomImmediate]);
 
   const handleUndo = useCallback(() => {
-    setAnnotationHistory((prev) => undoAnnotationHistory(prev));
-  }, []);
+    updateActiveTab((t) => ({
+      ...t,
+      annotationHistory: undoAnnotationHistory(t.annotationHistory),
+    }));
+  }, [updateActiveTab]);
 
   const beginNoteMutation = useCallback(() => {
-    setAnnotationHistory((prev) => ({
-      past: [...prev.past.slice(-59), prev.present],
-      present: prev.present,
+    updateActiveTab((t) => ({
+      ...t,
+      annotationHistory: {
+        past: [...t.annotationHistory.past.slice(-59), t.annotationHistory.present],
+        present: t.annotationHistory.present,
+      },
     }));
-  }, []);
+  }, [updateActiveTab]);
 
   const updateAnnotations = useCallback(
     (updater: (current: PdfAnnotationStore) => PdfAnnotationStore, recordUndo = true) => {
-      setAnnotationHistory((prev) => commitAnnotationState(prev, updater, recordUndo));
+      updateActiveTab((t) => ({
+        ...t,
+        annotationHistory: commitAnnotationState(t.annotationHistory, updater, recordUndo),
+      }));
     },
-    []
+    [updateActiveTab]
   );
 
   // Stable per-page callbacks so memoized PdfPageView skips unnecessary re-renders on zoom & scroll
@@ -760,7 +1049,6 @@ export default function App() {
 
   const handleToggleSidebar = useCallback(() => setSidebarOpen((s) => !s), []);
   const handleToggleSearch = useCallback(() => setSearchOpen((o) => !o), []);
-  const handleOpenDesktopModal = useCallback(() => setShowDesktopModal(true), []);
   const handleZoomImmediateCb = useCallback((z: number) => applyZoomImmediate(z), [applyZoomImmediate]);
   const handleFitWidthCb = useCallback(() => void handleFitWidth(), [handleFitWidth]);
   const handleOpenPickerCb = useCallback(() => void triggerOpenFilePicker(), [triggerOpenFilePicker]);
@@ -787,6 +1075,11 @@ export default function App() {
       strokes: group(annotations.strokes ?? []),
     };
   }, [annotations]);
+
+  const tabSummaries = useMemo<PdfTabSummary[]>(
+    () => tabs.map((t) => ({ id: t.id, fileName: t.fileName })),
+    [tabs]
+  );
 
   // Block whole-app browser zoom on trackpad pinch (Ctrl+Wheel) & touch pinch, zooming ONLY the PDF
   useEffect(() => {
@@ -871,12 +1164,12 @@ export default function App() {
       const mod = e.ctrlKey || e.metaKey;
 
       if (e.key === 'Escape') {
-        if (showDesktopModal) {
-          setShowDesktopModal(false);
-          return;
-        }
         if (searchOpen) {
           setSearchOpen(false);
+          return;
+        }
+        if (isFullscreen) {
+          void setPresentationFullscreen(false);
           return;
         }
         if (activeTool !== 'read') {
@@ -950,8 +1243,9 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    showDesktopModal,
     searchOpen,
+    isFullscreen,
+    setPresentationFullscreen,
     activeTool,
     currentPage,
     jumpToPage,
@@ -985,7 +1279,7 @@ export default function App() {
     }
   };
 
-  const activePalette = READING_THEMES[theme];
+  const activePalette = READING_THEMES[uiTheme];
   const shellThemeStyle = {
     backgroundColor: activePalette.backdropBg,
     backgroundImage: activePalette.backdropGlow,
@@ -1008,11 +1302,18 @@ export default function App() {
     '--glass-active-tab-bg': activePalette.glassActiveTabBg,
   } as React.CSSProperties;
 
+  const tabBarVisible = !isFullscreen;
+  const sideBarsVisible = chromeVisible && !isFullscreen;
+
   return (
     <div
       data-testid="pdf-reader-shell"
-      data-chrome-visible={chromeVisible ? 'true' : 'false'}
-      data-theme={theme}
+      data-chrome-visible={sideBarsVisible ? 'true' : 'false'}
+      data-tabbar-visible={tabBarVisible ? 'true' : 'false'}
+      data-fullscreen={isFullscreen ? 'true' : 'false'}
+      data-theme={uiTheme}
+      data-ui-theme={uiTheme}
+      data-pdf-theme={pdfTheme}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFile(true);
@@ -1021,38 +1322,61 @@ export default function App() {
       onDrop={(e) => {
         e.preventDefault();
         setIsDraggingFile(false);
-        const f = e.dataTransfer.files?.[0];
-        if (f) void handleOpenPdfFile(f);
+        const files = Array.from(e.dataTransfer.files || []);
+        void (async () => {
+          for (const f of files) {
+            await handleOpenPdfFile(f);
+          }
+        })();
       }}
       className="relative h-screen w-screen overflow-hidden transition-colors duration-200"
       style={shellThemeStyle}
     >
-      {/* Hidden PDF File Picker */}
+      {/* Hidden Multi-PDF File Picker */}
       <input
         ref={fileInputRef}
         type="file"
         accept="application/pdf,.pdf"
+        multiple
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleOpenPdfFile(f);
+          const files = Array.from(e.target.files || []);
+          void (async () => {
+            for (const f of files) {
+              await handleOpenPdfFile(f);
+            }
+          })();
           e.target.value = '';
         }}
       />
 
-      {/* Tap-Revealed Floating Liquid Glass Top Bar & Left Sidebar */}
+      {/* Window-Aligned Chrome Tab Bar, Left Vertical Edit Rail, Right Vertical Control Rail & Left Sidebar */}
       <ReaderOverlayChrome
-        visible={chromeVisible}
+        visible={sideBarsVisible}
+        tabBarVisible={tabBarVisible}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
+        isDesktopWindow={isDesktopWindow}
+        isWindowMaximized={isWindowMaximized}
+        onWindowMinimize={handleWindowMinimize}
+        onWindowToggleMaximize={handleWindowToggleMaximize}
+        onWindowClose={handleWindowClose}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={handleToggleSidebar}
         sidebarTab={sidebarTab}
         onChangeSidebarTab={setSidebarTab}
         pdfDoc={pdfDoc}
         fileName={fileName}
+        tabs={tabSummaries}
+        activeTabId={activeTabId}
+        onSelectTab={handleSelectTab}
+        onCloseTab={handleCloseTab}
+        onNewTab={handleOpenPickerCb}
         currentPage={currentPage}
         numPages={numPages}
         zoom={zoom}
-        theme={theme}
+        uiTheme={uiTheme}
+        pdfTheme={pdfTheme}
         activeTool={activeTool}
         highlightColor={highlightColor}
         onChangeHighlightColor={setHighlightColor}
@@ -1090,7 +1414,8 @@ export default function App() {
         onJumpToPage={jumpToPage}
         onChangeZoom={handleZoomImmediateCb}
         onFitWidth={handleFitWidthCb}
-        onChangeTheme={setTheme}
+        onChangeUiTheme={setUiTheme}
+        onChangePdfTheme={setPdfTheme}
         onChangeTool={setActiveTool}
         onOpenFilePicker={handleOpenPickerCb}
         onExportPdf={handleExportPdfCb}
@@ -1102,10 +1427,9 @@ export default function App() {
         onDeleteStroke={handleRemoveStroke}
         canUndo={canUndo}
         onUndo={handleUndo}
-        onOpenDesktopModal={handleOpenDesktopModal}
       />
 
-      {/* Pure Distraction-Free PDF Reading Viewport */}
+      {/* PDF Reading Viewport / Clean Empty Launch State */}
       <main
         ref={viewportRef}
         data-testid="pdf-reading-viewport"
@@ -1114,17 +1438,23 @@ export default function App() {
         onScroll={handleScroll}
         onPointerDown={handleViewportPointerDown}
         style={{ touchAction: 'pan-x pan-y' }}
-        className="h-full w-full overflow-y-auto overflow-x-auto px-4 py-6"
+        className={`h-full w-full overflow-y-auto overflow-x-auto transition-[padding] duration-200 ${
+          isFullscreen
+            ? 'py-6 px-4'
+            : sideBarsVisible
+            ? 'pt-[54px] pb-8 pl-[72px] pr-[80px]'
+            : 'pt-[54px] pb-6 px-4'
+        }`}
       >
-        {pdfDoc ? (
+        {pdfDoc && activeTab ? (
           <div className="min-h-full flex flex-col items-center">
             {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
               <PdfPageView
-                key={`${fileName}_${pageNum}`}
+                key={`${activeTab.id}_${pageNum}`}
                 pdfDoc={pdfDoc}
                 pageNumber={pageNum}
                 zoom={zoom}
-                theme={theme}
+                theme={pdfTheme}
                 activeTool={activeTool}
                 highlightColor={highlightColor}
                 textColor={textColor}
@@ -1167,18 +1497,58 @@ export default function App() {
               />
             ))}
           </div>
-        ) : (
+        ) : activeTab ? (
           <div
             className="h-full w-full flex items-center justify-center text-sm"
             style={{ color: 'var(--glass-muted)' }}
           >
             Loading PDF document...
           </div>
+        ) : (
+          <div className="h-full w-full flex items-center justify-center">
+            <div
+              data-testid="empty-pdf-state"
+              className="liquid-glass-surface rounded-2xl px-10 py-9 flex flex-col items-center gap-4 text-center max-w-sm"
+            >
+              <div
+                className="w-12 h-12 rounded-2xl border flex items-center justify-center"
+                style={{
+                  backgroundColor: 'var(--glass-control-bg)',
+                  borderColor: 'var(--glass-border)',
+                  color: 'var(--glass-text)',
+                }}
+              >
+                <FileText className="w-6 h-6 opacity-85" />
+              </div>
+              <div className="flex flex-col gap-1">
+                <h1 className="text-[16px] font-semibold" style={{ color: 'var(--glass-text)' }}>
+                  No PDF open
+                </h1>
+                <p className="text-[12.5px]" style={{ color: 'var(--glass-muted)' }}>
+                  Open a file or drop PDFs anywhere to start reading.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="empty-open-pdf-button"
+                onClick={handleOpenPickerCb}
+                className="mt-1 px-4 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-2 transition-opacity hover:opacity-92"
+                style={{
+                  backgroundColor: 'var(--glass-accent-bg)',
+                  color: 'var(--glass-accent-text)',
+                  boxShadow: 'var(--glass-accent-shadow)',
+                }}
+              >
+                <FileUp className="w-4 h-4" />
+                <span>Open PDF</span>
+              </button>
+            </div>
+          </div>
         )}
       </main>
 
-      {/* Transient Liquid Glass PDF Zoom Pill during pinch / zoom when controls are hidden */}
-      {showZoomHud && !chromeVisible && (
+      {/* Transient Liquid Glass PDF Zoom Pill during pinch / zoom when sidebars are hidden */}
+      {showZoomHud && !sideBarsVisible && pdfBytes && (
         <div
           data-testid="pdf-zoom-hud"
           className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-40 liquid-glass-pill rounded-full px-4 py-1.5 text-[12px] font-mono tabular-nums"
@@ -1187,41 +1557,62 @@ export default function App() {
         </div>
       )}
 
-      {/* Dedicated Liquid Glass Hide / Unhide All Controls Toggle Button */}
-      <button
-        type="button"
-        data-testid="toggle-controls-button"
-        onClick={(e) => {
-          e.stopPropagation();
-          setChromeVisible((v) => !v);
-        }}
-        onPointerDown={(e) => e.stopPropagation()}
-        onPointerUp={(e) => e.stopPropagation()}
-        aria-label={chromeVisible ? 'Hide all controls' : 'Show all controls'}
-        aria-pressed={chromeVisible}
-        title={chromeVisible ? 'Hide all controls' : 'Show all controls'}
-        className={`fixed bottom-5 right-5 z-45 liquid-glass-pill rounded-full px-4 py-2.5 flex items-center gap-2 text-[12px] font-medium transition-all duration-200 hover:scale-[1.03] active:scale-[0.98] whitespace-nowrap ${
-          chromeVisible ? 'opacity-95' : 'opacity-78 hover:opacity-100'
-        }`}
-      >
-        {chromeVisible ? (
-          <>
-            <EyeOff className="w-3.5 h-3.5" style={{ color: 'var(--glass-text)' }} />
-            <span>Hide controls</span>
-          </>
-        ) : (
-          <>
-            <Eye className="w-3.5 h-3.5" style={{ color: 'var(--glass-text)' }} />
-            <span>Show controls</span>
-          </>
-        )}
-      </button>
+      {/* Dedicated Liquid Glass Toggle Button (Hide/Show Sidebars in normal mode, Exit Fullscreen in presentation mode) */}
+      {isFullscreen ? (
+        <button
+          type="button"
+          data-testid="exit-fullscreen-button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void setPresentationFullscreen(false);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          aria-label="Exit fullscreen presentation mode"
+          title="Exit fullscreen presentation mode (Esc)"
+          className="fixed bottom-4 right-5 z-45 liquid-glass-pill rounded-full px-4 py-2.5 flex items-center gap-2 text-[12px] font-medium transition-all duration-200 opacity-75 hover:opacity-100 hover:scale-[1.03] active:scale-[0.98] whitespace-nowrap"
+        >
+          <Minimize className="w-3.5 h-3.5" style={{ color: 'var(--glass-text)' }} />
+          <span>Exit fullscreen</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          data-testid="toggle-controls-button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setChromeVisible((v) => !v);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          aria-label={sideBarsVisible ? 'Hide side bars' : 'Show side bars'}
+          aria-pressed={sideBarsVisible}
+          title={sideBarsVisible ? 'Hide side bars' : 'Show side bars'}
+          className={`fixed bottom-4 z-45 liquid-glass-pill rounded-full px-4 py-2.5 flex items-center gap-2 text-[12px] font-medium transition-all duration-200 hover:scale-[1.03] active:scale-[0.98] whitespace-nowrap ${
+            sideBarsVisible ? 'right-[78px] opacity-95' : 'right-5 opacity-78 hover:opacity-100'
+          }`}
+        >
+          {sideBarsVisible ? (
+            <>
+              <EyeOff className="w-3.5 h-3.5" style={{ color: 'var(--glass-text)' }} />
+              <span>Hide controls</span>
+            </>
+          ) : (
+            <>
+              <Eye className="w-3.5 h-3.5" style={{ color: 'var(--glass-text)' }} />
+              <span>Show controls</span>
+            </>
+          )}
+        </button>
+      )}
 
       {/* Brief save confirmation */}
       {saveNotice && (
         <div
           role="status"
-          className="pointer-events-none fixed bottom-[68px] right-5 z-50 text-[12px] liquid-glass-pill px-4 py-2 rounded-full"
+          className={`pointer-events-none fixed bottom-[64px] z-50 text-[12px] liquid-glass-pill px-4 py-2 rounded-full transition-[right] duration-200 ${
+            sideBarsVisible ? 'right-[78px]' : 'right-5'
+          }`}
         >
           {saveNotice}
         </div>
@@ -1237,11 +1628,9 @@ export default function App() {
             color: 'var(--glass-text)',
           }}
         >
-          <div className="text-[16px] font-medium">Drop PDF file to open in Folio</div>
+          <div className="text-[16px] font-medium">Drop PDF file(s) to open in new tab</div>
         </div>
       )}
-
-      {showDesktopModal && <DesktopInstallModal onClose={() => setShowDesktopModal(false)} />}
     </div>
   );
 }

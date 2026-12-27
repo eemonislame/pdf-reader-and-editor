@@ -153,20 +153,22 @@ body,
 }
 
 /* Liquid Glass tactile translucent materials — tuned for crisp 60fps GPU compositing */
-.liquid-glass-surface {
-  background: linear-gradient(
-    158deg,
-    var(--glass-surface-top, rgba(34, 34, 38, 0.78)) 0%,
-    var(--glass-surface-bottom, rgba(18, 18, 21, 0.72)) 100%
-  );
-  backdrop-filter: blur(16px) saturate(150%);
-  -webkit-backdrop-filter: blur(16px) saturate(150%);
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.14));
-  color: var(--glass-text, #f4f4f5);
-  box-shadow:
-    inset 0 1px 0 var(--glass-specular, rgba(255, 255, 255, 0.22)),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.04),
-    0 18px 42px var(--glass-shadow, rgba(0, 0, 0, 0.48));
+@layer components {
+  .liquid-glass-surface {
+    background: linear-gradient(
+      158deg,
+      var(--glass-surface-top, rgba(34, 34, 38, 0.78)) 0%,
+      var(--glass-surface-bottom, rgba(18, 18, 21, 0.72)) 100%
+    );
+    backdrop-filter: blur(16px) saturate(150%);
+    -webkit-backdrop-filter: blur(16px) saturate(150%);
+    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.14));
+    color: var(--glass-text, #f4f4f5);
+    box-shadow:
+      inset 0 1px 0 var(--glass-specular, rgba(255, 255, 255, 0.22)),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.04),
+      0 18px 42px var(--glass-shadow, rgba(0, 0, 0, 0.48));
+  }
 }
 
 /* Strip expensive GPU backdrop compositing completely when overlay chrome is hidden */
@@ -215,8 +217,16 @@ body,
 }
 
 .folio-pdf-canvas {
-  transform: translateZ(0);
-  backface-visibility: hidden;
+  image-rendering: auto;
+}
+
+/* Frameless Electron window drag regions inside the top tab bar */
+.folio-titlebar-drag {
+  -webkit-app-region: drag;
+}
+
+.folio-titlebar-no-drag {
+  -webkit-app-region: no-drag;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -22,6 +22,14 @@ export interface FolioDesktopBridge {
     bytes: Uint8Array;
   }) => Promise<DesktopSaveResult>;
   onOpenExternalFile: (callback: (payload: DesktopPdfPayload) => void) => () => void;
+  minimizeWindow?: () => Promise<void>;
+  toggleMaximizeWindow?: () => Promise<boolean>;
+  isWindowMaximized?: () => Promise<boolean>;
+  closeWindow?: () => Promise<void>;
+  setFullscreen?: (enabled: boolean) => Promise<boolean>;
+  isFullscreen?: () => Promise<boolean>;
+  onMaximizedChange?: (callback: (maximized: boolean) => void) => () => void;
+  onFullscreenChange?: (callback: (fullscreen: boolean) => void) => () => void;
 }
 
 declare global {

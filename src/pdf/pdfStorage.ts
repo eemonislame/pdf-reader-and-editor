@@ -1,70 +1,110 @@
-import { get, set } from 'idb-keyval';
+import { del, get, set } from 'idb-keyval';
 import { EMPTY_ANNOTATIONS, PdfAnnotationStore, ReadingTheme } from './pdfEngine';
 
-const LEGACY_STORAGE_KEY = 'folio_pdf_reader_state_v1';
-const PDF_BYTES_KEY = 'folio_pdf_bytes_v2';
-const PDF_META_KEY = 'folio_pdf_meta_v2';
+const TABS_META_KEY = 'folio_pdf_tabs_meta_v3';
+const TAB_BYTES_PREFIX = 'folio_pdf_tab_bytes_v3_';
 
-export interface PersistedReaderMeta {
+export interface PersistedTabMeta {
+  id: string;
   fileName: string;
   currentPage: number;
   zoom: number;
-  theme: ReadingTheme;
   annotations: PdfAnnotationStore;
 }
 
-export interface PersistedReaderState extends PersistedReaderMeta {
+export interface PersistedTabsMeta {
+  activeTabId: string | null;
+  theme?: ReadingTheme;
+  uiTheme?: ReadingTheme;
+  pdfTheme?: ReadingTheme;
+  tabs: PersistedTabMeta[];
+}
+
+export interface PersistedTabState extends PersistedTabMeta {
   pdfBytes: Uint8Array;
 }
 
-/** Save only lightweight reader metadata (zoom, page, theme, annotations) without rewriting multi-MB PDF bytes. */
-export async function saveReaderMeta(meta: PersistedReaderMeta): Promise<void> {
+export interface PersistedWorkspaceState {
+  activeTabId: string | null;
+  uiTheme: ReadingTheme;
+  pdfTheme: ReadingTheme;
+  tabs: PersistedTabState[];
+}
+
+/** Save lightweight metadata for all open tabs without rewriting multi-MB PDF bytes. */
+export async function saveTabsMeta(meta: PersistedTabsMeta): Promise<void> {
   try {
-    await set(PDF_META_KEY, meta);
+    await set(TABS_META_KEY, meta);
   } catch {
     // Ignore storage quota errors gracefully
   }
 }
 
-/** Save raw PDF binary bytes only when opening or overwriting a PDF document. */
-export async function saveReaderPdfBytes(pdfBytes: Uint8Array): Promise<void> {
+/** Save raw PDF binary bytes for a single tab only when opened or saved. */
+export async function saveTabPdfBytes(tabId: string, pdfBytes: Uint8Array): Promise<void> {
   try {
-    await set(PDF_BYTES_KEY, pdfBytes);
+    await set(`${TAB_BYTES_PREFIX}${tabId}`, pdfBytes);
   } catch {
     // Ignore storage quota errors gracefully
   }
 }
 
-export async function loadReaderState(): Promise<PersistedReaderState | null> {
+/** Remove stored PDF binary bytes when a tab is closed. */
+export async function deleteTabPdfBytes(tabId: string): Promise<void> {
   try {
-    const [meta, rawBytes] = await Promise.all([
-      get<PersistedReaderMeta>(PDF_META_KEY),
-      get<Uint8Array>(PDF_BYTES_KEY),
-    ]);
-    if (meta && rawBytes && (rawBytes instanceof Uint8Array || ArrayBuffer.isView(rawBytes))) {
+    await del(`${TAB_BYTES_PREFIX}${tabId}`);
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+/** Load previously user-opened tabs (never loads any built-in default sample PDF). */
+export async function loadWorkspaceState(): Promise<PersistedWorkspaceState> {
+  try {
+    const meta = await get<PersistedTabsMeta>(TABS_META_KEY);
+    const legacyTheme = meta?.theme || 'dark-ink';
+    const uiTheme: ReadingTheme = meta?.uiTheme || legacyTheme;
+    const pdfTheme: ReadingTheme = meta?.pdfTheme || legacyTheme;
+
+    if (!meta || !Array.isArray(meta.tabs) || meta.tabs.length === 0) {
       return {
-        ...meta,
-        pdfBytes: rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes),
-        annotations: meta.annotations ?? EMPTY_ANNOTATIONS,
+        activeTabId: null,
+        uiTheme,
+        pdfTheme,
+        tabs: [],
       };
     }
 
-    // Fallback: migrate seamlessly from legacy single-key format
-    const saved = await get<PersistedReaderState>(LEGACY_STORAGE_KEY);
-    if (!saved || !(saved.pdfBytes instanceof Uint8Array || ArrayBuffer.isView(saved.pdfBytes))) {
-      return null;
+    const loadedTabs: PersistedTabState[] = [];
+    for (const tabMeta of meta.tabs) {
+      if (!tabMeta?.id || tabMeta.fileName === 'Folio_Reader_Guide.pdf') continue;
+      const rawBytes = await get<Uint8Array>(`${TAB_BYTES_PREFIX}${tabMeta.id}`);
+      if (rawBytes && (rawBytes instanceof Uint8Array || ArrayBuffer.isView(rawBytes))) {
+        loadedTabs.push({
+          ...tabMeta,
+          pdfBytes: rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes),
+          annotations: tabMeta.annotations ?? EMPTY_ANNOTATIONS,
+        });
+      }
     }
-    const bytes =
-      saved.pdfBytes instanceof Uint8Array ? saved.pdfBytes : new Uint8Array(saved.pdfBytes);
+
+    const activeTabId =
+      meta.activeTabId && loadedTabs.some((t) => t.id === meta.activeTabId)
+        ? meta.activeTabId
+        : loadedTabs[0]?.id ?? null;
+
     return {
-      fileName: saved.fileName,
-      currentPage: saved.currentPage,
-      zoom: saved.zoom,
-      theme: saved.theme,
-      annotations: saved.annotations ?? EMPTY_ANNOTATIONS,
-      pdfBytes: bytes,
+      activeTabId,
+      uiTheme,
+      pdfTheme,
+      tabs: loadedTabs,
     };
   } catch {
-    return null;
+    return {
+      activeTabId: null,
+      uiTheme: 'dark-ink',
+      pdfTheme: 'dark-ink',
+      tabs: [],
+    };
   }
 }

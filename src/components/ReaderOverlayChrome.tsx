@@ -2,31 +2,32 @@ import React, { memo, useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import {
   ArrowUpRight,
-  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Circle,
-  Download,
   Eraser,
   FilePenLine,
+  FileText,
   FileUp,
-  FolderCode,
   Highlighter,
+  Maximize,
   Maximize2,
   MessageSquarePlus,
+  Minimize,
   Minus,
-  Monitor,
   MousePointer,
+  Palette,
   PanelLeft,
   PenTool,
+  Plus,
   Save,
   Search,
   Shapes,
   Square,
   StickyNote as StickyNoteIcon,
-  SunMoon,
   Trash2,
   Triangle,
   Type,
@@ -50,9 +51,13 @@ import {
   TEXT_COLOR_OPTIONS,
   TEXT_SIZE_OPTIONS,
 } from '../pdf/pdfEngine';
-import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export type SidebarSection = 'pages' | 'outline' | 'notes';
+
+export interface PdfTabSummary {
+  id: string;
+  fileName: string;
+}
 
 export interface PdfOutlineItem {
   title: string;
@@ -66,21 +71,43 @@ type OpenMenuId =
   | 'edit-text'
   | 'shape'
   | 'draw'
-  | 'theme'
+  | 'ui-theme'
+  | 'pdf-theme'
   | null;
+
+const PDF_THEME_SWATCHES: Record<ReadingTheme, string> = {
+  'dark-ink': '#1b1b1e',
+  midnight: '#152033',
+  sepia: '#efe2c7',
+  paper: '#ffffff',
+};
 
 interface ReaderOverlayChromeProps {
   visible: boolean;
+  tabBarVisible: boolean;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
+  isDesktopWindow: boolean;
+  isWindowMaximized: boolean;
+  onWindowMinimize: () => void;
+  onWindowToggleMaximize: () => void;
+  onWindowClose: () => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   sidebarTab: SidebarSection;
   onChangeSidebarTab: (tab: SidebarSection) => void;
   pdfDoc: pdfjsLib.PDFDocumentProxy | null;
   fileName: string;
+  tabs: PdfTabSummary[];
+  activeTabId: string | null;
+  onSelectTab: (tabId: string) => void;
+  onCloseTab: (tabId: string) => void;
+  onNewTab: () => void;
   currentPage: number;
   numPages: number;
   zoom: number;
-  theme: ReadingTheme;
+  uiTheme: ReadingTheme;
+  pdfTheme: ReadingTheme;
   activeTool: ReaderTool;
   highlightColor: string;
   onChangeHighlightColor: (color: string) => void;
@@ -118,7 +145,8 @@ interface ReaderOverlayChromeProps {
   onJumpToPage: (page: number) => void;
   onChangeZoom: (zoom: number) => void;
   onFitWidth: () => void;
-  onChangeTheme: (theme: ReadingTheme) => void;
+  onChangeUiTheme: (theme: ReadingTheme) => void;
+  onChangePdfTheme: (theme: ReadingTheme) => void;
   onChangeTool: (tool: ReaderTool) => void;
   onOpenFilePicker: () => void;
   onExportPdf: () => void;
@@ -130,7 +158,6 @@ interface ReaderOverlayChromeProps {
   onDeleteStroke: (id: string) => void;
   canUndo: boolean;
   onUndo: () => void;
-  onOpenDesktopModal: () => void;
 }
 
 const ShapeIcon: React.FC<{ kind: ShapeKind; className?: string }> = ({ kind, className }) => {
@@ -162,14 +189,17 @@ const PageThumbnail: React.FC<{
       const page = await pdfDoc.getPage(pageNumber);
       if (cancelled) return;
       const base = page.getViewport({ scale: 1 });
-      const scale = 140 / base.width;
+      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2);
+      const scale = (140 * dpr) / base.width;
       const viewport = page.getViewport({ scale });
       const canvas = canvasRef.current;
       if (!canvas || cancelled) return;
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) return;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       task = page.render({ canvasContext: ctx, canvas, viewport });
       try {
         await task.promise;
@@ -196,6 +226,14 @@ PageThumbnail.displayName = 'PageThumbnail';
 
 export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
   visible,
+  tabBarVisible,
+  isFullscreen,
+  onToggleFullscreen,
+  isDesktopWindow,
+  isWindowMaximized,
+  onWindowMinimize,
+  onWindowToggleMaximize,
+  onWindowClose,
   sidebarOpen,
   onToggleSidebar,
   sidebarTab,
@@ -205,7 +243,8 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
   currentPage,
   numPages,
   zoom,
-  theme,
+  uiTheme,
+  pdfTheme,
   activeTool,
   highlightColor,
   onChangeHighlightColor,
@@ -243,7 +282,8 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
   onJumpToPage,
   onChangeZoom,
   onFitWidth,
-  onChangeTheme,
+  onChangeUiTheme,
+  onChangePdfTheme,
   onChangeTool,
   onOpenFilePicker,
   onExportPdf,
@@ -255,12 +295,16 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
   onDeleteStroke,
   canUndo,
   onUndo,
-  onOpenDesktopModal,
+  tabs,
+  activeTabId,
+  onSelectTab,
+  onCloseTab,
+  onNewTab,
 }) => {
   const [pageInput, setPageInput] = useState(String(currentPage));
   const [openMenu, setOpenMenu] = useState<OpenMenuId>(null);
-  const headerRef = useRef<HTMLElement>(null);
-  const { isInstallable, isInstalled, install } = usePWAInstall();
+  const editBarRef = useRef<HTMLDivElement>(null);
+  const controlBarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setPageInput(String(currentPage));
@@ -273,7 +317,10 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
   useEffect(() => {
     if (!openMenu) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const insideEdit = editBarRef.current?.contains(target);
+      const insideControl = controlBarRef.current?.contains(target);
+      if (!insideEdit && !insideControl) {
         setOpenMenu(null);
       }
     };
@@ -316,116 +363,224 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
     { id: 'draw', label: 'Free Draw', optionsLabel: 'Drawing options', icon: PenTool },
   ];
 
+  const hasDoc = !!pdfDoc;
+
   return (
     <>
-      {/* Sleek Icon-First Liquid Glass Top Toolbar — zero overlap across desktop & compact widths */}
-      <header
-        ref={headerRef}
-        aria-hidden={!visible}
-        data-testid="reader-topbar"
+      {/* Window-Aligned Chrome-Style PDF Tab Bar (always visible except in fullscreen/presentation mode) */}
+      <div
+        role="tablist"
+        aria-label="Open PDF tabs"
+        aria-hidden={!tabBarVisible}
+        data-testid="reader-tabbar"
         onClick={stop}
         onPointerDown={stop}
         onPointerUp={stop}
-        className={`fixed top-3 left-3 right-3 z-40 h-12 rounded-2xl liquid-glass-surface px-2.5 flex items-center justify-between gap-2 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] select-none ${
-          visible
-            ? 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
-            : 'liquid-glass-off opacity-0 -translate-y-4 scale-[0.985] pointer-events-none'
+        className={`fixed top-0 left-0 right-0 z-40 h-[38px] liquid-glass-surface border-t-0 border-x-0 flex items-stretch justify-between transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] select-none ${
+          isDesktopWindow ? 'folio-titlebar-drag' : ''
+        } ${
+          tabBarVisible
+            ? 'opacity-100 translate-y-0 pointer-events-auto'
+            : 'liquid-glass-off opacity-0 -translate-y-full pointer-events-none'
         }`}
       >
-        {/* Left Zone: Sidebar Toggle + Compact Title + Page Stepper */}
-        <div className="flex items-center gap-1.5 min-w-0 shrink">
+        <div className="flex items-end gap-0.5 pl-1.5 pr-2 min-w-0 flex-1 overflow-x-auto">
+          {tabs.map((tab) => {
+            const active = tab.id === activeTabId;
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={active}
+                data-testid={`pdf-tab-${tab.id}`}
+                onClick={() => onSelectTab(tab.id)}
+                title={tab.fileName}
+                className={`group relative flex items-center gap-2 h-[31px] min-w-[116px] max-w-[210px] pl-2.5 pr-1.5 rounded-t-xl text-[12px] cursor-pointer transition-colors shrink-0 border border-b-0 ${
+                  isDesktopWindow ? 'folio-titlebar-no-drag' : ''
+                } ${
+                  active ? 'font-medium' : 'hover:bg-[var(--glass-control-hover)] opacity-75 hover:opacity-100'
+                }`}
+                style={
+                  active
+                    ? {
+                        backgroundColor: 'var(--glass-active-tab-bg)',
+                        borderColor: 'var(--glass-border)',
+                        color: 'var(--glass-text)',
+                        boxShadow: 'inset 0 1px 0 var(--glass-specular)',
+                      }
+                    : {
+                        backgroundColor: 'transparent',
+                        borderColor: 'transparent',
+                        color: 'var(--glass-muted)',
+                      }
+                }
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                <span className="truncate flex-1">{tab.fileName}</span>
+                <button
+                  type="button"
+                  tabIndex={tabBarVisible ? 0 : -1}
+                  aria-label={`Close ${tab.fileName}`}
+                  title="Close tab"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseTab(tab.id);
+                  }}
+                  className="p-0.5 rounded-md hover:bg-black/20 transition-colors shrink-0 opacity-65 hover:opacity-100"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+
           <button
             type="button"
-            tabIndex={visible ? 0 : -1}
-            onClick={onToggleSidebar}
-            aria-label="Toggle Pages Sidebar"
-            aria-expanded={sidebarOpen}
-            title="Pages & Notes Sidebar"
-            className="p-2 rounded-lg transition-colors shrink-0 hover:bg-[var(--glass-control-hover)]"
-            style={
-              sidebarOpen
-                ? {
-                    backgroundColor: 'var(--glass-accent-bg)',
-                    color: 'var(--glass-accent-text)',
-                    boxShadow: 'var(--glass-accent-shadow)',
-                  }
-                : { color: 'var(--glass-muted)' }
-            }
+            tabIndex={tabBarVisible ? 0 : -1}
+            data-testid="new-tab-button"
+            onClick={onNewTab}
+            aria-label="Open PDF in new tab"
+            title="Open PDF in new tab (Ctrl+O)"
+            className={`h-[29px] w-[29px] mb-[2px] ml-0.5 rounded-lg flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors shrink-0 ${
+              isDesktopWindow ? 'folio-titlebar-no-drag' : ''
+            }`}
+            style={{ color: 'var(--glass-text)' }}
           >
-            <PanelLeft className="w-4 h-4" />
+            <Plus className="w-4 h-4" />
           </button>
 
-          <span
-            className="hidden md:block text-[12.5px] font-medium truncate max-w-[125px] pr-2 border-r"
-            style={{ color: 'var(--glass-text)', borderColor: 'var(--glass-border)' }}
-            title={fileName}
-          >
-            {fileName}
-          </span>
-
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              tabIndex={visible ? 0 : -1}
-              onClick={() => onJumpToPage(Math.max(1, currentPage - 1))}
-              disabled={currentPage <= 1}
-              aria-label="Previous Page"
-              title="Previous Page"
-              className="p-1.5 rounded-lg hover:bg-[var(--glass-control-hover)] disabled:opacity-30 transition-colors"
+          {tabs.length === 0 && (
+            <span
+              className="text-[11.5px] pl-1.5 pb-[7px] truncate"
               style={{ color: 'var(--glass-muted)' }}
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const n = Number(pageInput);
-                if (Number.isFinite(n)) onJumpToPage(n);
-              }}
-              className="flex items-center gap-1 text-[11.5px] font-mono tabular-nums"
-            >
-              <input
-                type="text"
-                tabIndex={visible ? 0 : -1}
-                aria-label="Current Page"
-                value={pageInput}
-                onChange={(e) => setPageInput(e.target.value)}
-                onBlur={() => {
-                  const n = Number(pageInput);
-                  if (Number.isFinite(n)) onJumpToPage(n);
-                }}
-                className="w-8 border rounded-md px-1 py-0.5 text-center outline-none"
-                style={{
-                  backgroundColor: 'var(--glass-input-bg)',
-                  borderColor: 'var(--glass-border)',
-                  color: 'var(--glass-text)',
-                }}
-              />
-              <span style={{ color: 'var(--glass-muted)' }}>/ {numPages || 1}</span>
-            </form>
-            <button
-              type="button"
-              tabIndex={visible ? 0 : -1}
-              onClick={() => onJumpToPage(Math.min(numPages, currentPage + 1))}
-              disabled={currentPage >= numPages}
-              aria-label="Next Page"
-              title="Next Page"
-              className="p-1.5 rounded-lg hover:bg-[var(--glass-control-hover)] disabled:opacity-30 transition-colors"
-              style={{ color: 'var(--glass-muted)' }}
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
+              No open document
+            </span>
+          )}
         </div>
 
-        {/* Center Zone: Icon-Only Annotation, Edit, Shape, Free Draw, Undo & Search */}
-        <div
-          className="flex items-center gap-0.5 p-1 rounded-xl border shrink-0"
-          style={{
-            backgroundColor: 'var(--glass-control-bg)',
-            borderColor: 'var(--glass-border)',
-          }}
+        {/* Acrobat-style Windows Minimize / Maximize / Close controls inside top tab bar for desktop .exe */}
+        {isDesktopWindow && (
+          <div
+            data-testid="window-controls"
+            className="folio-titlebar-no-drag flex items-stretch shrink-0 h-full"
+          >
+            <button
+              type="button"
+              tabIndex={tabBarVisible ? 0 : -1}
+              data-testid="window-minimize-button"
+              onClick={onWindowMinimize}
+              aria-label="Minimize window"
+              title="Minimize"
+              className="w-[46px] h-full flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors"
+              style={{ color: 'var(--glass-text)' }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <line x1="0" y1="5" x2="10" y2="5" stroke="currentColor" strokeWidth="1" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={tabBarVisible ? 0 : -1}
+              data-testid="window-maximize-button"
+              onClick={onWindowToggleMaximize}
+              aria-label={isWindowMaximized ? 'Restore window' : 'Maximize window'}
+              title={isWindowMaximized ? 'Restore Down' : 'Maximize'}
+              className="w-[46px] h-full flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors"
+              style={{ color: 'var(--glass-text)' }}
+            >
+              {isWindowMaximized ? (
+                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                  <path
+                    d="M2.5 2.5V0.5H9.5V7.5H7.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1"
+                  />
+                  <rect
+                    x="0.5"
+                    y="2.5"
+                    width="7"
+                    height="7"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1"
+                  />
+                </svg>
+              ) : (
+                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                  <rect
+                    x="0.5"
+                    y="0.5"
+                    width="9"
+                    height="9"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1"
+                  />
+                </svg>
+              )}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={tabBarVisible ? 0 : -1}
+              data-testid="window-close-button"
+              onClick={onWindowClose}
+              aria-label="Close window"
+              title="Close"
+              className="w-[46px] h-full flex items-center justify-center hover:bg-[#e81123] hover:text-white transition-colors"
+              style={{ color: 'var(--glass-text)' }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <line x1="0" y1="0" x2="10" y2="10" stroke="currentColor" strokeWidth="1" />
+                <line x1="10" y1="0" x2="0" y2="10" stroke="currentColor" strokeWidth="1" />
+              </svg>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Left Window-Aligned Vertical Editing Bar */}
+      <div
+        ref={editBarRef}
+        aria-hidden={!visible}
+        data-testid="reader-editbar"
+        onClick={stop}
+        onPointerDown={stop}
+        onPointerUp={stop}
+        className={`fixed top-[38px] left-0 bottom-0 z-40 w-[56px] liquid-glass-surface border-t-0 border-l-0 border-b-0 py-2.5 px-1.5 flex flex-col items-center gap-1.5 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] select-none ${
+          visible
+            ? 'opacity-100 translate-x-0 pointer-events-auto'
+            : 'liquid-glass-off opacity-0 -translate-x-full pointer-events-none'
+        }`}
+      >
+        <button
+          type="button"
+          tabIndex={visible ? 0 : -1}
+          onClick={onToggleSidebar}
+          aria-label="Toggle Pages Sidebar"
+          aria-expanded={sidebarOpen}
+          title="Pages & Notes Sidebar"
+          className="w-10 h-9 rounded-xl flex items-center justify-center transition-colors shrink-0 hover:bg-[var(--glass-control-hover)]"
+          style={
+            sidebarOpen
+              ? {
+                  backgroundColor: 'var(--glass-accent-bg)',
+                  color: 'var(--glass-accent-text)',
+                  boxShadow: 'var(--glass-accent-shadow)',
+                }
+              : { color: 'var(--glass-muted)' }
+          }
         >
+          <PanelLeft className="w-4 h-4" />
+        </button>
+
+        <div className="h-px w-7 my-0.5 shrink-0" style={{ backgroundColor: 'var(--glass-border)' }} />
+
+        {/* Editing Tools stacked vertically */}
+        <div className="flex flex-col items-center gap-1 w-full shrink-0">
           <button
             type="button"
             tabIndex={visible ? 0 : -1}
@@ -436,7 +591,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
             aria-label="Read"
             aria-pressed={activeTool === 'read'}
             title="Read & Select Text"
-            className={`p-1.5 rounded-lg transition-all shrink-0 ${
+            className={`w-10 h-9 rounded-xl flex items-center justify-center transition-all shrink-0 ${
               activeTool === 'read' ? '' : 'hover:bg-[var(--glass-control-hover)]'
             }`}
             style={
@@ -449,7 +604,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
                 : { color: 'var(--glass-text)' }
             }
           >
-            <MousePointer className="w-3.5 h-3.5" />
+            <MousePointer className="w-4 h-4" />
           </button>
 
           {toolItems.map((tool) => {
@@ -460,7 +615,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
             return (
               <div
                 key={tool.id}
-                className="relative flex items-center rounded-lg transition-all shrink-0"
+                className="relative flex items-center w-full h-9 rounded-xl transition-all shrink-0"
                 style={
                   active
                     ? {
@@ -481,42 +636,42 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
                   aria-label={tool.label}
                   aria-pressed={active}
                   title={tool.label}
-                  className={`flex items-center gap-1 pl-1.5 pr-0.5 py-1.5 rounded-l-lg transition-colors ${
+                  className={`relative flex-1 h-full flex items-center justify-center rounded-l-xl transition-colors ${
                     active ? '' : 'hover:bg-[var(--glass-control-hover)]'
                   }`}
                 >
                   {tool.id === 'shape' ? (
-                    <ShapeIcon kind={activeShapeKind} className="w-3.5 h-3.5" />
+                    <ShapeIcon kind={activeShapeKind} className="w-4 h-4" />
                   ) : tool.id === 'draw' && drawEraser ? (
-                    <Eraser className="w-3.5 h-3.5" />
+                    <Eraser className="w-4 h-4" />
                   ) : (
-                    <Icon className="w-3.5 h-3.5" />
+                    <Icon className="w-4 h-4" />
                   )}
                   {tool.id === 'highlight' && (
                     <span
                       aria-hidden="true"
-                      className="w-1.5 h-1.5 rounded-full border border-black/25 shrink-0"
+                      className="absolute bottom-1 right-0.5 w-1.5 h-1.5 rounded-full border border-black/25 shrink-0"
                       style={{ backgroundColor: highlightColor }}
                     />
                   )}
                   {tool.id === 'text' && (
                     <span
                       aria-hidden="true"
-                      className="w-1.5 h-1.5 rounded-full border border-white/30 shrink-0"
+                      className="absolute bottom-1 right-0.5 w-1.5 h-1.5 rounded-full border border-white/30 shrink-0"
                       style={{ backgroundColor: textColor }}
                     />
                   )}
                   {tool.id === 'shape' && (
                     <span
                       aria-hidden="true"
-                      className="w-1.5 h-1.5 rounded-full border border-white/25 shrink-0"
+                      className="absolute bottom-1 right-0.5 w-1.5 h-1.5 rounded-full border border-white/25 shrink-0"
                       style={{ backgroundColor: shapeStrokeColor }}
                     />
                   )}
                   {tool.id === 'draw' && !drawEraser && (
                     <span
                       aria-hidden="true"
-                      className="w-1.5 h-1.5 rounded-full border border-white/25 shrink-0"
+                      className="absolute bottom-1 right-0.5 w-1.5 h-1.5 rounded-full border border-white/25 shrink-0"
                       style={{ backgroundColor: drawColor }}
                     />
                   )}
@@ -530,11 +685,11 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
                   aria-expanded={menuOpen}
                   title={tool.optionsLabel}
                   onClick={() => setOpenMenu((m) => (m === tool.id ? null : tool.id))}
-                  className={`px-0.5 py-1.5 rounded-r-lg transition-colors flex items-center justify-center ${
+                  className={`w-3.5 h-full rounded-r-xl transition-colors flex items-center justify-center shrink-0 ${
                     active ? 'hover:bg-black/10' : 'hover:bg-[var(--glass-control-hover)]'
                   }`}
                 >
-                  <ChevronDown
+                  <ChevronRight
                     className={`w-2.5 h-2.5 transition-transform duration-150 ${
                       menuOpen ? 'rotate-180' : ''
                     }`}
@@ -546,10 +701,10 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
                     role="menu"
                     aria-label={tool.optionsLabel}
                     data-testid={`tool-dropdown-${tool.id}`}
-                    className={`absolute top-[calc(100%+10px)] z-50 liquid-glass-menu rounded-xl p-2 flex flex-col gap-1 ${
+                    className={`absolute left-[calc(100%+12px)] top-0 z-50 max-h-[calc(100vh-110px)] overflow-y-auto liquid-glass-menu rounded-xl p-2 flex flex-col gap-1 ${
                       tool.id === 'shape' || tool.id === 'draw'
-                        ? 'right-0 sm:left-0 sm:right-auto min-w-[224px]'
-                        : 'left-0 min-w-[168px]'
+                        ? 'min-w-[224px]'
+                        : 'min-w-[168px]'
                     }`}
                   >
                     {tool.id === 'highlight' && (
@@ -1013,7 +1168,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
             );
           })}
 
-          <div className="w-px h-4 mx-0.5" style={{ backgroundColor: 'var(--glass-border)' }} />
+          <div className="h-px w-7 my-0.5" style={{ backgroundColor: 'var(--glass-border)' }} />
 
           <button
             type="button"
@@ -1022,10 +1177,10 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
             disabled={!canUndo}
             aria-label="Undo"
             title="Undo (Ctrl+Z)"
-            className="p-1.5 rounded-lg hover:bg-[var(--glass-control-hover)] disabled:opacity-30 disabled:hover:bg-transparent transition-colors shrink-0"
+            className="w-10 h-9 rounded-xl flex items-center justify-center hover:bg-[var(--glass-control-hover)] disabled:opacity-30 disabled:hover:bg-transparent transition-colors shrink-0"
             style={{ color: 'var(--glass-text)' }}
           >
-            <Undo2 className="w-3.5 h-3.5" />
+            <Undo2 className="w-4 h-4" />
           </button>
 
           <button
@@ -1035,7 +1190,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
             aria-label="Search PDF"
             aria-pressed={searchOpen}
             title="Search PDF (Ctrl+F)"
-            className="p-1.5 rounded-lg hover:bg-[var(--glass-control-hover)] transition-colors shrink-0"
+            className="w-10 h-9 rounded-xl flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors shrink-0"
             style={
               searchOpen
                 ? {
@@ -1045,203 +1200,385 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
                 : { color: 'var(--glass-text)' }
             }
           >
-            <Search className="w-3.5 h-3.5" />
+            <Search className="w-4 h-4" />
           </button>
         </div>
+      </div>
 
-        {/* Right Zone: Compact Zoom, Icon-Only Theme Dropdown, Open, Save & Desktop */}
-        <div className="flex items-center gap-1 shrink-0">
-          <div
-            className="flex items-center gap-0.5 px-1 py-0.5 rounded-xl border"
-            style={{
-              backgroundColor: 'var(--glass-control-bg)',
-              borderColor: 'var(--glass-border)',
-            }}
+      {/* Right Window-Aligned Vertical Control Options Bar */}
+      <div
+        ref={controlBarRef}
+        aria-hidden={!visible}
+        data-testid="reader-controlbar"
+        onClick={stop}
+        onPointerDown={stop}
+        onPointerUp={stop}
+        className={`fixed top-[38px] right-0 bottom-0 z-40 w-[64px] liquid-glass-surface border-t-0 border-r-0 border-b-0 py-2.5 px-1.5 flex flex-col items-center gap-2 overflow-visible transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] select-none ${
+          visible
+            ? 'opacity-100 translate-x-0 pointer-events-auto'
+            : 'liquid-glass-off opacity-0 translate-x-full pointer-events-none'
+        }`}
+      >
+        {/* Vertical Page Stepper */}
+        <div className="flex flex-col items-center gap-1 shrink-0 w-full">
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={() => onJumpToPage(Math.max(1, currentPage - 1))}
+            disabled={!hasDoc || currentPage <= 1}
+            aria-label="Previous Page"
+            title="Previous Page"
+            className="w-10 h-7 rounded-lg flex items-center justify-center hover:bg-[var(--glass-control-hover)] disabled:opacity-30 transition-colors"
+            style={{ color: 'var(--glass-muted)' }}
           >
-            <button
-              type="button"
+            <ChevronUp className="w-4 h-4" />
+          </button>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const n = Number(pageInput);
+              if (Number.isFinite(n)) onJumpToPage(n);
+            }}
+            className="flex flex-col items-center gap-0.5 text-[10.5px] font-mono tabular-nums"
+          >
+            <input
+              type="text"
               tabIndex={visible ? 0 : -1}
-              onClick={() => onChangeZoom(zoom - 0.15)}
-              aria-label="PDF Zoom Out"
-              title="Zoom out PDF (Ctrl+-)"
-              className="p-1 rounded-lg hover:bg-[var(--glass-control-hover)] transition-colors"
-              style={{ color: 'var(--glass-muted)' }}
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              tabIndex={visible ? 0 : -1}
-              onClick={() => onChangeZoom(1.0)}
-              aria-label="Reset PDF zoom to 100%"
-              title="Reset PDF zoom to 100% (Ctrl+0)"
-              className="w-10 text-center font-mono text-[11px] hover:bg-[var(--glass-control-hover)] rounded-md py-0.5 tabular-nums transition-colors"
-              style={{ color: 'var(--glass-text)' }}
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              tabIndex={visible ? 0 : -1}
-              onClick={() => onChangeZoom(zoom + 0.15)}
-              aria-label="PDF Zoom In"
-              title="Zoom in PDF (Ctrl++)"
-              className="p-1 rounded-lg hover:bg-[var(--glass-control-hover)] transition-colors"
-              style={{ color: 'var(--glass-muted)' }}
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              tabIndex={visible ? 0 : -1}
-              onClick={onFitWidth}
-              aria-label="Fit Page Width"
-              title="Fit PDF Width"
-              className="p-1 rounded-lg hover:bg-[var(--glass-control-hover)] transition-colors"
-              style={{ color: 'var(--glass-muted)' }}
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Icon-Only Theme Selector Dropdown */}
-          <div className="relative">
-            <button
-              type="button"
-              tabIndex={visible ? 0 : -1}
-              aria-label="Reading Theme"
-              aria-haspopup="menu"
-              aria-expanded={openMenu === 'theme'}
-              title={`Theme: ${READING_THEMES[theme].label}`}
-              onClick={() => setOpenMenu((m) => (m === 'theme' ? null : 'theme'))}
-              className="p-2 rounded-lg border hover:bg-[var(--glass-control-hover)] transition-colors flex items-center gap-1"
+              disabled={!hasDoc}
+              aria-label="Current Page"
+              value={hasDoc ? pageInput : '-'}
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={() => {
+                const n = Number(pageInput);
+                if (hasDoc && Number.isFinite(n)) onJumpToPage(n);
+              }}
+              className="w-10 border rounded-md px-0.5 py-0.5 text-center outline-none disabled:opacity-40"
               style={{
-                backgroundColor: 'var(--glass-control-bg)',
+                backgroundColor: 'var(--glass-input-bg)',
                 borderColor: 'var(--glass-border)',
                 color: 'var(--glass-text)',
               }}
+            />
+            <span style={{ color: 'var(--glass-muted)' }}>/ {hasDoc ? numPages || 1 : 0}</span>
+          </form>
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={() => onJumpToPage(Math.min(numPages, currentPage + 1))}
+            disabled={!hasDoc || currentPage >= numPages}
+            aria-label="Next Page"
+            title="Next Page"
+            className="w-10 h-7 rounded-lg flex items-center justify-center hover:bg-[var(--glass-control-hover)] disabled:opacity-30 transition-colors"
+            style={{ color: 'var(--glass-muted)' }}
+          >
+            <ChevronDown className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="h-px w-8 shrink-0" style={{ backgroundColor: 'var(--glass-border)' }} />
+
+        {/* Vertical Zoom Controls */}
+        <div
+          className="flex flex-col items-center gap-0.5 p-1 rounded-xl border w-full shrink-0"
+          style={{
+            backgroundColor: 'var(--glass-control-bg)',
+            borderColor: 'var(--glass-border)',
+          }}
+        >
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={() => onChangeZoom(zoom + 0.15)}
+            aria-label="PDF Zoom In"
+            title="Zoom in PDF (Ctrl++)"
+            className="w-full h-7 rounded-lg flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors"
+            style={{ color: 'var(--glass-muted)' }}
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={() => onChangeZoom(1.0)}
+            aria-label="Reset PDF zoom to 100%"
+            title="Reset PDF zoom to 100% (Ctrl+0)"
+            className="w-full text-center font-mono text-[10.5px] hover:bg-[var(--glass-control-hover)] rounded-md py-1 tabular-nums transition-colors"
+            style={{ color: 'var(--glass-text)' }}
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={() => onChangeZoom(zoom - 0.15)}
+            aria-label="PDF Zoom Out"
+            title="Zoom out PDF (Ctrl+-)"
+            className="w-full h-7 rounded-lg flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors"
+            style={{ color: 'var(--glass-muted)' }}
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={onFitWidth}
+            aria-label="Fit Page Width"
+            title="Fit PDF Width"
+            className="w-full h-7 rounded-lg flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors"
+            style={{ color: 'var(--glass-muted)' }}
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="h-px w-8 shrink-0" style={{ backgroundColor: 'var(--glass-border)' }} />
+
+        {/* Independent UI Theme Dropdown */}
+        <div className="relative w-full shrink-0">
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            data-testid="ui-theme-button"
+            aria-label="UI Theme"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'ui-theme'}
+            title={`UI theme: ${READING_THEMES[uiTheme].label}`}
+            onClick={() => setOpenMenu((m) => (m === 'ui-theme' ? null : 'ui-theme'))}
+            className="w-full h-10 rounded-xl border flex flex-col items-center justify-center gap-0.5 hover:bg-[var(--glass-control-hover)] transition-colors relative"
+            style={{
+              backgroundColor: 'var(--glass-control-bg)',
+              borderColor: openMenu === 'ui-theme' ? 'var(--glass-text)' : 'var(--glass-border)',
+              color: 'var(--glass-text)',
+            }}
+          >
+            <ChevronLeft className="w-2.5 h-2.5 opacity-60 absolute left-0.5 top-1/2 -translate-y-1/2" />
+            <div className="flex items-center gap-1 pl-1">
+              <Palette className="w-3.5 h-3.5" />
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full border shrink-0"
+                style={{
+                  backgroundColor: READING_THEMES[uiTheme].backdropBg,
+                  borderColor: uiTheme === 'paper' ? 'rgba(0,0,0,0.4)' : 'rgba(255,255,255,0.45)',
+                }}
+              />
+            </div>
+            <span className="text-[9px] font-semibold uppercase tracking-wider leading-none pl-1 opacity-80">
+              UI
+            </span>
+          </button>
+
+          {openMenu === 'ui-theme' && (
+            <div
+              role="menu"
+              aria-label="UI Theme"
+              data-testid="ui-theme-dropdown"
+              className="absolute right-[calc(100%+12px)] top-0 z-50 min-w-[172px] liquid-glass-menu rounded-xl p-1.5 flex flex-col gap-0.5"
             >
-              <SunMoon className="w-3.5 h-3.5" />
-            </button>
-
-            {openMenu === 'theme' && (
               <div
-                role="menu"
-                aria-label="Reading Theme"
-                data-testid="theme-dropdown"
-                className="absolute right-0 top-[calc(100%+10px)] z-50 min-w-[164px] liquid-glass-menu rounded-xl p-1.5 flex flex-col gap-0.5"
+                className="px-2 py-1 text-[10.5px] font-semibold"
+                style={{ color: 'var(--glass-muted)' }}
               >
-                <div
-                  className="px-2 py-1 text-[10.5px] font-semibold"
-                  style={{ color: 'var(--glass-muted)' }}
-                >
-                  Reading Theme
-                </div>
-                {Object.values(READING_THEMES).map((t) => {
-                  const selected = theme === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
-                      onClick={() => {
-                        onChangeTheme(t.id);
-                        setOpenMenu(null);
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[12px] hover:bg-[var(--glass-control-hover)] transition-colors whitespace-nowrap"
-                      style={{ color: 'var(--glass-text)' }}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span
-                          className="w-3.5 h-3.5 rounded-full border border-white/25 shrink-0"
-                          style={{ backgroundColor: t.backdropBg }}
-                        />
-                        <span>{t.label}</span>
-                      </span>
-                      {selected && <Check className="w-3.5 h-3.5" />}
-                    </button>
-                  );
-                })}
+                UI Theme
               </div>
-            )}
-          </div>
+              {Object.values(READING_THEMES).map((t) => {
+                const selected = uiTheme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    aria-label={`UI theme: ${t.label}`}
+                    onClick={() => {
+                      onChangeUiTheme(t.id);
+                      setOpenMenu(null);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[12px] hover:bg-[var(--glass-control-hover)] transition-colors whitespace-nowrap"
+                    style={{ color: 'var(--glass-text)' }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border shrink-0"
+                        style={{
+                          backgroundColor: t.backdropBg,
+                          borderColor: t.id === 'paper' ? 'rgba(0,0,0,0.35)' : 'rgba(255,255,255,0.28)',
+                        }}
+                      />
+                      <span>{t.label}</span>
+                    </span>
+                    {selected && <Check className="w-3.5 h-3.5" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
+        {/* Independent PDF Theme Dropdown */}
+        <div className="relative w-full shrink-0">
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            data-testid="pdf-theme-button"
+            aria-label="PDF Theme"
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'pdf-theme'}
+            title={`PDF theme: ${READING_THEMES[pdfTheme].label}`}
+            onClick={() => setOpenMenu((m) => (m === 'pdf-theme' ? null : 'pdf-theme'))}
+            className="w-full h-10 rounded-xl border flex flex-col items-center justify-center gap-0.5 hover:bg-[var(--glass-control-hover)] transition-colors relative"
+            style={{
+              backgroundColor: 'var(--glass-control-bg)',
+              borderColor: openMenu === 'pdf-theme' ? 'var(--glass-text)' : 'var(--glass-border)',
+              color: 'var(--glass-text)',
+            }}
+          >
+            <ChevronLeft className="w-2.5 h-2.5 opacity-60 absolute left-0.5 top-1/2 -translate-y-1/2" />
+            <div className="flex items-center gap-1 pl-1">
+              <FileText className="w-3.5 h-3.5" />
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-[3px] border shrink-0"
+                style={{
+                  backgroundColor: PDF_THEME_SWATCHES[pdfTheme],
+                  borderColor:
+                    pdfTheme === 'paper' || pdfTheme === 'sepia'
+                      ? 'rgba(0,0,0,0.35)'
+                      : 'rgba(255,255,255,0.45)',
+                }}
+              />
+            </div>
+            <span className="text-[9px] font-semibold uppercase tracking-wider leading-none pl-1 opacity-80">
+              PDF
+            </span>
+          </button>
+
+          {openMenu === 'pdf-theme' && (
+            <div
+              role="menu"
+              aria-label="PDF Theme"
+              data-testid="pdf-theme-dropdown"
+              className="absolute right-[calc(100%+12px)] top-0 z-50 min-w-[172px] liquid-glass-menu rounded-xl p-1.5 flex flex-col gap-0.5"
+            >
+              <div
+                className="px-2 py-1 text-[10.5px] font-semibold"
+                style={{ color: 'var(--glass-muted)' }}
+              >
+                PDF Theme
+              </div>
+              {Object.values(READING_THEMES).map((t) => {
+                const selected = pdfTheme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    aria-label={`PDF theme: ${t.label}`}
+                    onClick={() => {
+                      onChangePdfTheme(t.id);
+                      setOpenMenu(null);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[12px] hover:bg-[var(--glass-control-hover)] transition-colors whitespace-nowrap"
+                    style={{ color: 'var(--glass-text)' }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span
+                        className="w-3.5 h-3.5 rounded-[4px] border shrink-0"
+                        style={{
+                          backgroundColor: PDF_THEME_SWATCHES[t.id],
+                          borderColor:
+                            t.id === 'paper' || t.id === 'sepia'
+                              ? 'rgba(0,0,0,0.32)'
+                              : 'rgba(255,255,255,0.28)',
+                        }}
+                      />
+                      <span>{t.label}</span>
+                    </span>
+                    {selected && <Check className="w-3.5 h-3.5" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* True Fullscreen / Presentation Mode Button */}
+        <button
+          type="button"
+          tabIndex={visible ? 0 : -1}
+          data-testid="fullscreen-button"
+          onClick={() => {
+            setOpenMenu(null);
+            onToggleFullscreen();
+          }}
+          aria-label={isFullscreen ? 'Exit fullscreen presentation mode' : 'Enter fullscreen presentation mode'}
+          aria-pressed={isFullscreen}
+          title={isFullscreen ? 'Exit presentation mode (Esc)' : 'Presentation fullscreen (Esc to exit)'}
+          className="w-10 h-9 rounded-xl border flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors shrink-0"
+          style={
+            isFullscreen
+              ? {
+                  backgroundColor: 'var(--glass-accent-bg)',
+                  borderColor: 'var(--glass-accent-bg)',
+                  color: 'var(--glass-accent-text)',
+                }
+              : {
+                  backgroundColor: 'var(--glass-control-bg)',
+                  borderColor: 'var(--glass-border)',
+                  color: 'var(--glass-text)',
+                }
+          }
+        >
+          {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+        </button>
+
+        <div className="h-px w-8 shrink-0" style={{ backgroundColor: 'var(--glass-border)' }} />
+
+        {/* File Actions */}
+        <div className="flex flex-col items-center gap-1.5 w-full shrink-0">
           <button
             type="button"
             tabIndex={visible ? 0 : -1}
             onClick={onOpenFilePicker}
             aria-label="Open PDF"
             title="Open PDF (Ctrl+O)"
-            className="p-2 rounded-lg border hover:bg-[var(--glass-control-hover)] transition-colors"
+            className="w-10 h-9 rounded-xl border flex items-center justify-center hover:bg-[var(--glass-control-hover)] transition-colors"
             style={{
               backgroundColor: 'var(--glass-control-bg)',
               borderColor: 'var(--glass-border)',
               color: 'var(--glass-text)',
             }}
           >
-            <FileUp className="w-3.5 h-3.5" />
+            <FileUp className="w-4 h-4" />
           </button>
 
           <button
             type="button"
             tabIndex={visible ? 0 : -1}
             onClick={onExportPdf}
+            disabled={!hasDoc}
             aria-label="Save PDF"
             title="Save PDF (Ctrl+S)"
-            className="p-2 rounded-lg transition-all hover:opacity-95"
+            className="w-10 h-9 rounded-xl flex items-center justify-center transition-all hover:opacity-95 disabled:opacity-35"
             style={{
               backgroundColor: 'var(--glass-accent-bg)',
               color: 'var(--glass-accent-text)',
               boxShadow: 'var(--glass-accent-shadow)',
             }}
           >
-            <Save className="w-3.5 h-3.5" />
+            <Save className="w-4 h-4" />
           </button>
-
-          {isInstallable && !isInstalled ? (
-            <button
-              type="button"
-              tabIndex={visible ? 0 : -1}
-              onClick={() => void install()}
-              aria-label="Install Desktop App"
-              className="p-2 rounded-lg border hover:bg-[var(--glass-control-hover)] transition-colors"
-              style={{
-                backgroundColor: 'var(--glass-control-bg)',
-                borderColor: 'var(--glass-border)',
-                color: 'var(--glass-text)',
-              }}
-              title="Install Standalone Desktop App"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              tabIndex={visible ? 0 : -1}
-              onClick={onOpenDesktopModal}
-              aria-label="Desktop App Setup"
-              className="p-2 rounded-lg border hover:bg-[var(--glass-control-hover)] transition-colors"
-              style={{
-                backgroundColor: 'var(--glass-control-bg)',
-                borderColor: 'var(--glass-border)',
-                color: 'var(--glass-text)',
-              }}
-              title="Standalone Desktop App & Shortcuts"
-            >
-              <Monitor className="w-3.5 h-3.5" />
-            </button>
-          )}
         </div>
-      </header>
+      </div>
 
-      {/* Search Popover when Search is toggled inside Top Bar */}
+      {/* Search Popover anchored cleanly beside left editing rail */}
       {visible && searchOpen && (
         <div
           onClick={stop}
           onPointerDown={stop}
           onPointerUp={stop}
-          className="fixed top-[68px] right-3 z-40 w-80 liquid-glass-menu rounded-2xl p-3 text-[12px]"
+          className="fixed top-[48px] left-[68px] z-40 w-80 liquid-glass-menu rounded-2xl p-3 text-[12px]"
         >
           <div className="flex items-center gap-2">
             <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--glass-muted)' }} />
@@ -1299,7 +1636,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
         </div>
       )}
 
-      {/* Floating Liquid Glass Left Overlay Sidebar Drawer */}
+      {/* Window-Aligned Left Overlay Sidebar Drawer beside vertical edit rail */}
       <aside
         aria-hidden={!(visible && sidebarOpen)}
         aria-label="Document Navigation Sidebar"
@@ -1307,7 +1644,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
         onClick={stop}
         onPointerDown={stop}
         onPointerUp={stop}
-        className={`fixed top-[68px] left-3 bottom-3 z-35 w-[256px] rounded-2xl liquid-glass-surface flex flex-col overflow-hidden transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] select-none ${
+        className={`fixed top-[38px] left-[56px] bottom-0 z-35 w-[256px] liquid-glass-surface border-t-0 border-l-0 border-b-0 flex flex-col overflow-hidden transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] select-none ${
           visible && sidebarOpen
             ? 'opacity-100 translate-x-0 scale-100 pointer-events-auto'
             : 'liquid-glass-off opacity-0 -translate-x-5 scale-[0.985] pointer-events-none'
@@ -1379,7 +1716,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
                       className="overflow-hidden rounded-lg border"
                       style={{ borderColor: 'var(--glass-border)' }}
                     >
-                      <PageThumbnail pdfDoc={pdfDoc} pageNumber={pg} theme={theme} />
+                      <PageThumbnail pdfDoc={pdfDoc} pageNumber={pg} theme={pdfTheme} />
                     </div>
                     <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums">
                       <span>Page {pg}</span>
@@ -1429,7 +1766,7 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
                   className="py-6 text-center leading-relaxed"
                   style={{ color: 'var(--glass-muted)' }}
                 >
-                  No notes, shapes, or drawings yet. Choose a tool in the top bar to annotate any
+                  No notes, shapes, or drawings yet. Choose a tool in the left bar to annotate any
                   page.
                 </div>
               ) : (
@@ -1650,165 +1987,3 @@ export const ReaderOverlayChrome: React.FC<ReaderOverlayChromeProps> = memo(({
   );
 });
 ReaderOverlayChrome.displayName = 'ReaderOverlayChrome';
-
-export const DesktopInstallModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Standalone Desktop PDF App"
-      onClick={(e) => e.stopPropagation()}
-      onPointerDown={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
-    >
-      <div className="w-full max-w-lg liquid-glass-surface rounded-2xl overflow-hidden">
-        <div
-          className="px-4 py-3 border-b flex items-center justify-between"
-          style={{ borderColor: 'var(--glass-border)' }}
-        >
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4" style={{ color: 'var(--glass-text)' }} />
-            <h2 className="text-[13.5px] font-semibold" style={{ color: 'var(--glass-text)' }}>
-              Folio Standalone Desktop Reader
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Desktop Setup"
-            className="p-1 rounded-lg hover:bg-[var(--glass-control-hover)]"
-            style={{ color: 'var(--glass-muted)' }}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-4 flex flex-col gap-3.5 text-[12px] max-h-[75vh] overflow-y-auto">
-          <div
-            className="p-3 rounded-xl border flex flex-col gap-2"
-            style={{
-              backgroundColor: 'var(--glass-control-bg)',
-              borderColor: 'var(--glass-border)',
-            }}
-          >
-            <div className="font-semibold" style={{ color: 'var(--glass-text)' }}>
-              1. Install as Borderless Standalone Window
-            </div>
-            <p className="leading-relaxed" style={{ color: 'var(--glass-muted)' }}>
-              Install Folio from your browser to launch it offline in its own standalone desktop
-              window with zero browser address bar or tabs.
-            </p>
-            {isInstalled ? (
-              <div className="text-[11.5px] text-emerald-500 font-medium">
-                Currently running in standalone desktop window mode.
-              </div>
-            ) : isInstallable ? (
-              <button
-                type="button"
-                onClick={() => void install()}
-                className="self-start flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium"
-                style={{
-                  backgroundColor: 'var(--glass-accent-bg)',
-                  color: 'var(--glass-accent-text)',
-                }}
-              >
-                <Download className="w-3.5 h-3.5" />
-                Install Desktop App
-              </button>
-            ) : isIOS ? (
-              <div className="text-[11.5px]" style={{ color: 'var(--glass-muted)' }}>
-                On iPad/iPhone: tap Share and choose Add to Home Screen.
-              </div>
-            ) : (
-              <div className="text-[11.5px]" style={{ color: 'var(--glass-muted)' }}>
-                In Chrome or Edge: open the browser menu and select Save and share → Install Folio
-                PDF.
-              </div>
-            )}
-          </div>
-
-          <div
-            className="p-3 rounded-xl border flex flex-col gap-2"
-            style={{
-              backgroundColor: 'var(--glass-control-bg)',
-              borderColor: 'var(--glass-border)',
-            }}
-          >
-            <div
-              className="flex items-center gap-1.5 font-semibold"
-              style={{ color: 'var(--glass-text)' }}
-            >
-              <FolderCode className="w-3.5 h-3.5" />
-              2. Build Windows Installer (.exe)
-            </div>
-            <p className="leading-relaxed" style={{ color: 'var(--glass-muted)' }}>
-              Double-click <code className="font-mono">build-windows.bat</code> on Windows (or push
-              to GitHub to trigger <code className="font-mono">build-windows-exe.yml</code>) to
-              generate both <code className="font-mono">Folio-PDF-Reader-Setup-1.0.0.exe</code> and{' '}
-              <code className="font-mono">Folio-PDF-Reader-Portable-1.0.0.exe</code> with .pdf
-              file association, Start Menu/Desktop shortcuts, and direct in-place saving.
-            </p>
-            <pre
-              className="border rounded-lg p-2.5 font-mono text-[11px] overflow-x-auto"
-              style={{
-                backgroundColor: 'var(--glass-input-bg)',
-                borderColor: 'var(--glass-border)',
-                color: 'var(--glass-text)',
-              }}
-            >
-{`npm install
-npm install --no-save electron electron-builder
-npm run dist:win`}
-            </pre>
-          </div>
-
-          <div>
-            <div className="font-semibold mb-2" style={{ color: 'var(--glass-text)' }}>
-              Reader Shortcuts
-            </div>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11.5px]">
-              {[
-                ['Eye button', 'Toggle Controls'],
-                ['← / →', 'Prev / Next Page'],
-                ['Ctrl + Z', 'Undo Last Annotation'],
-                ['Ctrl + F', 'Search PDF Text'],
-                ['Ctrl + O / S', 'Open PDF / Save PDF'],
-                ['Ctrl + Wheel / +/-', 'Zoom PDF Only'],
-              ].map(([key, desc]) => (
-                <div
-                  key={key}
-                  className="flex items-center justify-between border-b pb-1"
-                  style={{ borderColor: 'var(--glass-border)' }}
-                >
-                  <span style={{ color: 'var(--glass-muted)' }}>{desc}</span>
-                  <span className="font-mono text-[11px]" style={{ color: 'var(--glass-text)' }}>
-                    {key}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div
-          className="px-4 py-3 border-t flex justify-end"
-          style={{ borderColor: 'var(--glass-border)' }}
-        >
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-[12px] font-medium"
-            style={{
-              backgroundColor: 'var(--glass-accent-bg)',
-              color: 'var(--glass-accent-text)',
-            }}
-          >
-            Done
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-};

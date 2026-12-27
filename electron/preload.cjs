@@ -11,4 +11,20 @@ contextBridge.exposeInMainWorld('folioDesktop', {
     ipcRenderer.on('folio:open-external-file', listener);
     return () => ipcRenderer.removeListener('folio:open-external-file', listener);
   },
+  minimizeWindow: () => ipcRenderer.invoke('folio:window-minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('folio:window-toggle-maximize'),
+  isWindowMaximized: () => ipcRenderer.invoke('folio:window-is-maximized'),
+  closeWindow: () => ipcRenderer.invoke('folio:window-close'),
+  setFullscreen: (enabled) => ipcRenderer.invoke('folio:window-set-fullscreen', Boolean(enabled)),
+  isFullscreen: () => ipcRenderer.invoke('folio:window-is-fullscreen'),
+  onMaximizedChange: (callback) => {
+    const listener = (_event, maximized) => callback(Boolean(maximized));
+    ipcRenderer.on('folio:window-maximized-changed', listener);
+    return () => ipcRenderer.removeListener('folio:window-maximized-changed', listener);
+  },
+  onFullscreenChange: (callback) => {
+    const listener = (_event, fullscreen) => callback(Boolean(fullscreen));
+    ipcRenderer.on('folio:window-fullscreen-changed', listener);
+    return () => ipcRenderer.removeListener('folio:window-fullscreen-changed', listener);
+  },
 });

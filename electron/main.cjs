@@ -129,6 +129,7 @@ function createMainWindow() {
     backgroundColor: '#0e1015',
     title: 'Folio PDF Reader',
     icon: path.join(__dirname, '..', 'public', 'pwa-512x512.png'),
+    frame: false,
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -153,6 +154,30 @@ function createMainWindow() {
     if (devUrl && targetUrl.startsWith(devUrl)) return;
     if (targetUrl.startsWith(`${APP_SCHEME}://${APP_HOST}`)) return;
     event.preventDefault();
+  });
+
+  mainWindow.on('maximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('folio:window-maximized-changed', true);
+    }
+  });
+
+  mainWindow.on('unmaximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('folio:window-maximized-changed', false);
+    }
+  });
+
+  mainWindow.on('enter-full-screen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('folio:window-fullscreen-changed', true);
+    }
+  });
+
+  mainWindow.on('leave-full-screen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('folio:window-fullscreen-changed', false);
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -224,6 +249,45 @@ function registerIpcHandlers() {
       filePath: targetPath,
       fileName: path.basename(targetPath),
     };
+  });
+
+  ipcMain.handle('folio:window-minimize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.minimize();
+    }
+  });
+
+  ipcMain.handle('folio:window-toggle-maximize', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    } else {
+      mainWindow.maximize();
+    }
+    return mainWindow.isMaximized();
+  });
+
+  ipcMain.handle('folio:window-is-maximized', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    return mainWindow.isMaximized();
+  });
+
+  ipcMain.handle('folio:window-close', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close();
+    }
+  });
+
+  ipcMain.handle('folio:window-set-fullscreen', (_event, enabled) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const next = Boolean(enabled);
+    mainWindow.setFullScreen(next);
+    return mainWindow.isFullScreen();
+  });
+
+  ipcMain.handle('folio:window-is-fullscreen', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    return mainWindow.isFullScreen();
   });
 }
 
